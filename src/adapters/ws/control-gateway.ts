@@ -82,6 +82,15 @@ export class ControlGateway {
     }
   }
 
+  /** Sends to the pages of one peer id ("host" or a guest id). */
+  sendTo(name: string, message: object): void {
+    const data = JSON.stringify(message);
+    for (const [ws, peer] of this.#sockets) {
+      if (nameOf(peer) !== name || ws.bufferedAmount > MAX_BUFFERED_BYTES) continue;
+      ws.send(data);
+    }
+  }
+
   /** Feeds the host's live input visualizer, throttled. */
   showInput(state: ControllerState): void {
     this.#pendingInput = state;

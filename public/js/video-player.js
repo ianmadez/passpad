@@ -19,7 +19,7 @@ function iceGatheringDone(connection) {
 
 /**
  * One receive-only WebRTC session. `start()` resolves with the HTTP status of the offer
- * (201 = connecting); `onState` reports 'connected' and 'failed'.
+ * (201 = connecting); `onState` reports 'connected', 'disconnected' (may heal) and 'failed'.
  */
 export class WhepSession {
   constructor({ route, kinds, onTrack, onState }) {
@@ -36,7 +36,7 @@ export class WhepSession {
     this.connection.addEventListener('connectionstatechange', () => {
       const state = this.connection.connectionState;
       if (state === 'connected') onState('connected');
-      if (state === 'failed' || state === 'disconnected') onState('failed');
+      if (state === 'failed' || state === 'disconnected') onState(state);
     });
   }
 

@@ -44,6 +44,29 @@ const BUTTON_BITS: Partial<Record<Button, number>> = {
  */
 const KEYFRAME_REQUEST = Buffer.from(JSON.stringify({ request: 'keyframe' }));
 const STICK_MAX = 32767;
+const RUMBLE_MAX = 255;
+const MAX_RUMBLE_PACKET = 64;
+
+/**
+ * Reads chiaki-ng's {"rumble":[left,right]} reply (0-255 each) as 0-1 motor strengths, or null for
+ * anything else. Only loopback can reach the socket, but the values are still bounded.
+ */
+export function parseRumble(data: Buffer): { left: number; right: number } | null {
+  if (data.length > MAX_RUMBLE_PACKET) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data.toString('utf8'));
+  } catch {
+    return null;
+  }
+  const rumble = (parsed as { rumble?: unknown } | null)?.rumble;
+  if (!Array.isArray(rumble) || rumble.length !== 2) return null;
+  const unit = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.min(RUMBLE_MAX, Math.max(0, v)) / RUMBLE_MAX : null;
+  const left = unit(rumble[0]);
+  const right = unit(rumble[1]);
+  return left === null || right === null ? null : { left, right };
+}
 const TRIGGER_MAX = 255;
 
 /** Converts a controller state to the chiaki-ng packet. */
@@ -71,6 +94,8 @@ type ChiakiConsoleOptions = {
   host?: string;
   /** Re-send interval; chiaki-ng releases everything if it hears nothing for 500 ms. */
   heartbeatMs?: number;
+  /** The PS5 asked the pad to vibrate (0-1 per motor); chiaki-ng replies on our input socket. */
+  onRumble?: (left: number, right: number) => void;
 };
 
 /**
@@ -84,8 +109,13 @@ export class ChiakiConsole implements ConsoleAdapter {
   readonly #host: string;
   #packet: Buffer = encode(NEUTRAL_STATE);
 
-  constructor({ port, host = '127.0.0.1', heartbeatMs = 100 }: ChiakiConsoleOptions) {
+  constructor({ port, host = '127.0.0.1', heartbeatMs = 100, onRumble }: ChiakiConsoleOptions) {
     this.#socket = createSocket('udp4');
+    this.#socket.on('message', (data, from) => {
+      if (from.port !== port) return;
+      const rumble = parseRumble(data);
+      if (rumble) onRumble?.(rumble.left, rumble.right);
+    });
     // Bound to loopback: an unbound socket would listen on every interface.
     this.#socket.bind({ address: '127.0.0.1', port: 0 });
     this.#port = port;

@@ -2,6 +2,8 @@
 // from our Tailscale address; body[data-role] shows the matching controls.
 import { firstPad, setDeadzone, startInput } from './input.js';
 import { layoutFor } from './keymap.js';
+import { canRumble, playRumble, setRumbleEnabled } from './rumble.js';
+import { countdownTick, requestChime, setChimeSink } from './sound.js';
 import { StallWatch, WhepSession } from './video-player.js';
 
 /** @type {(id: string) => any} */
@@ -118,10 +120,14 @@ function handle(message) {
       } else if (!message.up) {
         // Free the decoder and the WebRTC session while there is nothing to show.
         video.stop();
+        showNotice('');
       }
       break;
     case 'pong':
-      showRtt(performance.now() - message.t);
+      if (typeof message.t === 'number') showRtt(performance.now() - message.t);
+      return;
+    case 'rumble':
+      if (inControl()) playRumble(message.left, message.right);
       return;
     case 'input':
       drawInput(message);
@@ -145,13 +151,15 @@ function onControl(next) {
   };
   if (state.role === 'guest') {
     if (next.controller === state.you && before.controller !== state.you) toast("You've got the pad. Go!");
-    if (before.controller === state.you && next.controller !== state.you)
+    if (before.controller === state.you && next.controller !== state.you) {
       toast('Turn over — the pad went back to the host.');
+      playRumble(0, 0, true);
+    }
   } else {
     const fresh = next.requests.filter((name) => !before.requests.includes(name));
     if (fresh.length) {
       toast(`${fresh.map(label).join(', ')} wants the pad`);
-      chime();
+      requestChime();
     }
   }
 }
@@ -271,13 +279,40 @@ function renderPeople(controller, requests) {
   );
 }
 
+/** The last countdown second shown, per turn end, so each second chimes once. */
+let lastTick = { endsAt: null, seconds: null };
+
+/** The guest whose turn it is, and the host who gets the pad back, see and hear the last ten seconds. */
+function countdown(endsAt, seconds) {
+  const big = $('countdown');
+  // Chime only on the next second down: not on a page load mid-countdown, nor after "+5 min".
+  const fresh = lastTick.endsAt === endsAt && lastTick.seconds === seconds + 1;
+  const changed = lastTick.endsAt !== endsAt || lastTick.seconds !== seconds;
+  lastTick = { endsAt, seconds };
+  const show = seconds <= 10 && (state.role === 'host' || inControl());
+  big.hidden = !show || seconds === 0;
+  if (!show || !changed) return;
+  if (fresh && sound.chimes) countdownTick(seconds);
+  big.textContent = String(seconds);
+  big.classList.remove('beat');
+  void big.offsetWidth; // restart the pulse animation
+  big.classList.add('beat');
+}
+
 function renderClock() {
   const { controller, endsAt, turnMinutes } = state.control;
   const clock = $('clock');
   clock.hidden = !controller || endsAt === null;
-  if (clock.hidden) return;
+  if (clock.hidden) {
+    // The server's turn-end tick can beat our 250 ms frame to zero: finish the countdown anyway.
+    if (lastTick.seconds !== null && lastTick.seconds >= 1 && lastTick.seconds <= 2 && sound.chimes) countdownTick(0);
+    lastTick = { endsAt: null, seconds: null };
+    $('countdown').hidden = true;
+    return;
+  }
   const left = Math.max(0, endsAt - serverNow());
   const seconds = Math.ceil(left / 1000);
+  countdown(endsAt, seconds);
   $('clock-name').textContent = controller === state.you ? 'Your turn' : label(controller);
   $('clock-time').textContent =
     `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
@@ -286,12 +321,64 @@ function renderClock() {
 }
 setInterval(renderClock, 250);
 
+const net = { rtt: null, lastPongAt: performance.now(), fps: null, loss: 0, jitter: 0, video: false };
+
 function showRtt(ms) {
   const rounded = Math.round(ms);
+  net.rtt = rounded;
+  net.lastPongAt = performance.now();
   setChip('rtt-chip', `${rounded} ms`, rounded < 220 ? 'ok' : rounded < 320 ? 'warn' : 'bad');
-  $('hud-ms').textContent = `${rounded} ms`;
+  $('hud-ms').textContent = String(rounded);
 }
 setInterval(() => send({ type: 'ping', t: performance.now() }), 2000);
+
+/** What is wrong with the connection right now, in words, or '' when nothing is. */
+function connectionProblem() {
+  const silent = performance.now() - net.lastPongAt;
+  if (state.socket?.readyState === WebSocket.OPEN && silent > 5000)
+    return `No reply from the host laptop for ${Math.round(silent / 1000)} s. Check Tailscale and Wi-Fi on both ends.`;
+  if (net.rtt !== null && net.rtt > 320)
+    return `High ping (${net.rtt} ms). Something is using the network: pause downloads, uploads and streams on both ends.`;
+  if (net.video && net.loss > 3)
+    return `${net.loss.toFixed(1)}% of video packets lost. Usually Wi-Fi: use a cable or move closer to the router.`;
+  if (net.video && net.fps !== null && net.fps < 40)
+    return `Picture down to ${net.fps} fps. The PS5 link on the host side is struggling. Host: try 720p.`;
+  if (net.video && net.jitter > 60)
+    return `Unsteady connection (${net.jitter} ms jitter). Usually Wi-Fi or a busy network.`;
+  return '';
+}
+
+function connectionTone(problem) {
+  if (problem) return 'bad';
+  if (net.rtt === null) return '';
+  const shaky = net.video && (net.loss > 0.5 || (net.fps ?? 60) < 55 || net.jitter > 30);
+  return net.rtt > 220 || shaky ? 'warn' : 'ok';
+}
+
+/**
+ * The HUD dot follows the live tone. The banner waits for two seconds of real trouble and leaves
+ * after four good ones, so a single spike never nags.
+ */
+const quality = { badSince: 0, goodSince: 0, shown: false };
+setInterval(() => {
+  const now = performance.now();
+  const problem = connectionProblem();
+  $('hud').dataset.tone = connectionTone(problem);
+  if (problem) {
+    quality.goodSince = 0;
+    quality.badSince ||= now;
+    if (now - quality.badSince >= 2000) {
+      if (!quality.shown) logError(`connection: ${problem}`);
+      $('netwarn-text').textContent = problem;
+      quality.shown = true;
+    }
+  } else {
+    quality.badSince = 0;
+    quality.goodSince ||= now;
+    if (now - quality.goodSince >= 4000) quality.shown = false;
+  }
+  $('netwarn').hidden = !quality.shown || !state.started;
+}, 500);
 
 let toastTimer = 0;
 function toast(text) {
@@ -302,80 +389,213 @@ function toast(text) {
   toastTimer = setTimeout(() => (el.hidden = true), 5000);
 }
 
-/** One shared AudioContext: browsers cap how many can exist, and each holds an audio thread. */
-let audio = null;
+// ---------- sound: volume, mute, output ----------
 
-/** A short two-note chime, so the host notices a request while watching the TV. */
-function chime() {
+const sound = {
+  volume: Number(store('volume') ?? 100),
+  muted: store('muted') === 'true',
+  chimes: store('chimes') !== 'false',
+  rumble: store('rumble') !== 'false',
+  sink: store('sink') ?? '',
+};
+
+/** Pushes the sound settings to the video element and the controls, and saves them. */
+function applySound() {
+  const el = $('live');
+  sound.volume = Number.isFinite(sound.volume) ? Math.min(100, Math.max(0, sound.volume)) : 100;
+  el.volume = sound.volume / 100;
+  el.muted = sound.muted;
+  $('volume').value = String(sound.volume);
+  $('vol-out').textContent = sound.muted ? 'muted' : `${sound.volume}%`;
+  $('mute').textContent = sound.muted ? 'Unmute' : 'Mute';
+  $('mute').ariaPressed = String(sound.muted);
+  $('chimes').checked = sound.chimes;
+  $('rumble').checked = sound.rumble;
+  setRumbleEnabled(sound.rumble);
+  store('volume', String(sound.volume));
+  store('muted', String(sound.muted));
+  store('chimes', String(sound.chimes));
+  store('rumble', String(sound.rumble));
+}
+
+async function useOutput(id, name) {
+  const el = $('live');
+  if (typeof el.setSinkId !== 'function') return false;
   try {
-    audio ??= new AudioContext();
-    const ctx = audio;
-    void ctx.resume();
-    for (const [i, freq] of [660, 880].entries()) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.frequency.value = freq;
-      gain.gain.setValueAtTime(0.15, ctx.currentTime + i * 0.15);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.15 + 0.3);
-      osc.connect(gain).connect(ctx.destination);
-      osc.start(ctx.currentTime + i * 0.15);
-      osc.stop(ctx.currentTime + i * 0.15 + 0.3);
-    }
+    await el.setSinkId(id);
+    setChimeSink(id);
+    sound.sink = id;
+    store('sink', id);
+    $('output-name').textContent = name || (id ? 'Chosen device' : 'System default');
+    return true;
   } catch {
-    // No audio: the toast is enough.
+    return false;
   }
 }
 
+async function listOutputs() {
+  const select = $('output');
+  let outputs = [];
+  try {
+    outputs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput');
+  } catch {
+    // Not allowed here: the system default stays.
+  }
+  select.replaceChildren(
+    new Option('System default', ''),
+    ...outputs
+      .filter((d) => d.deviceId && d.deviceId !== 'default')
+      .map((d, i) => new Option(d.label || `Output ${i + 1}`, d.deviceId)),
+  );
+  select.value = [...select.options].some((o) => o.value === sound.sink) ? sound.sink : '';
+}
+
+$('pick-output').addEventListener('click', async () => {
+  if (typeof $('live').setSinkId !== 'function')
+    return toast('This browser cannot choose a sound output. Use the Windows volume mixer.');
+  // Firefox shows its own device picker; Chrome and Edge list the devices in a dropdown instead.
+  if (navigator.mediaDevices?.selectAudioOutput) {
+    try {
+      const device = await navigator.mediaDevices.selectAudioOutput();
+      if (await useOutput(device.deviceId, device.label)) toast(`Game sound now plays on ${device.label}.`);
+    } catch {
+      // Picker closed.
+    }
+    return;
+  }
+  await listOutputs();
+  $('output').hidden = false;
+  $('output').focus();
+});
+$('output').addEventListener('change', async (event) => {
+  const option = event.target.selectedOptions[0];
+  if (!option) return;
+  if (await useOutput(option.value, option.value ? option.textContent : ''))
+    toast(`Game sound now plays on ${option.textContent}.`);
+  else toast('Could not switch to that output.');
+});
+$('volume').addEventListener('input', (event) => {
+  sound.volume = Number(event.target.value);
+  sound.muted = sound.volume === 0;
+  applySound();
+});
+$('mute').addEventListener('click', () => {
+  sound.muted = !sound.muted;
+  if (!sound.muted && sound.volume === 0) sound.volume = 50;
+  applySound();
+});
+$('chimes').addEventListener('change', (event) => {
+  sound.chimes = event.target.checked;
+  applySound();
+  if (sound.chimes) countdownTick(5); // a preview, so you know what to listen for
+});
+$('rumble').addEventListener('change', (event) => {
+  sound.rumble = event.target.checked;
+  applySound();
+});
+$('test-rumble').addEventListener('click', () => {
+  if (!canRumble())
+    return toast('No vibration for this controller in this browser. Chrome and Edge support most pads.');
+  playRumble(1, 0.6, true);
+  setTimeout(() => playRumble(0, 0, true), 400);
+});
+
 // ---------- video ----------
+
+/** A session that has not connected after this long is replaced. */
+const VIDEO_CONNECT_TIMEOUT_MS = 8000;
+/** A short "disconnected" often heals by itself (Wi-Fi roam); after this the session is rebuilt. */
+const VIDEO_DISCONNECT_GRACE_MS = 2500;
+/** No decoded frame for this long while connected (keyframe requests did not help): rebuild. */
+const VIDEO_FROZEN_MS = 5000;
 
 const video = {
   session: null,
   stream: null,
   retry: 0,
+  watchdog: 0,
+  connected: false,
+  failures: 0,
   start() {
     if (!state.videoUp || this.session) return;
+    clearTimeout(this.retry);
     const el = $('live');
     this.stream = new MediaStream();
     el.srcObject = this.stream;
-    this.session = new WhepSession({
+    this.connected = false;
+    const session = new WhepSession({
       route: '/api/video',
       kinds: ['video', 'audio'],
       onTrack: (track) => {
         this.stream.addTrack(track);
-        el.muted = false;
+        el.muted = sound.muted;
         el.play().catch(() => {});
       },
       onState: (s) => {
-        if (s === 'failed') this.restart(2000);
+        if (this.session !== session) return;
+        clearTimeout(this.watchdog);
+        if (s === 'connected') {
+          this.connected = true;
+          this.failures = 0;
+          showNotice('');
+        } else if (s === 'disconnected') {
+          this.watchdog = setTimeout(
+            () => this.session === session && this.lost('connection dropped'),
+            VIDEO_DISCONNECT_GRACE_MS,
+          );
+        } else {
+          this.lost('connection failed');
+        }
       },
     });
-    this.session
+    this.session = session;
+    this.watchdog = setTimeout(
+      () => this.session === session && !this.connected && this.lost('no connection after 8 s'),
+      VIDEO_CONNECT_TIMEOUT_MS,
+    );
+    session
       .start()
       .then((status) => {
-        if (status === 201) {
-          this.failures = 0;
-          return;
-        }
-        this.failed(`The video server answered ${status}.`);
+        if (this.session === session && status !== 201) this.failed(`The video server answered ${status}.`);
       })
-      .catch((error) => this.failed(String(error?.message ?? error)));
+      .catch((error) => this.session === session && this.failed(String(error?.message ?? error)));
   },
   stop() {
+    clearTimeout(this.watchdog);
+    clearTimeout(this.retry);
     this.session?.close();
     this.session = null;
+    this.connected = false;
   },
-  failures: 0,
+  /** 1, 2, 4, then every 8 seconds. */
+  backoff() {
+    return Math.min(8000, 1000 * 2 ** Math.min(3, Math.max(0, this.failures - 1)));
+  },
   failed(reason) {
     logError(`video: ${reason}`);
-    if (++this.failures === 3) trouble('The video will not start', reason);
-    this.restart(3000);
+    if (++this.failures === 4) trouble('The video will not start', reason);
+    this.restart();
   },
-  restart(delay) {
+  /** The picture worked and stopped: rebuild quietly, with a note on screen. */
+  lost(reason) {
+    logError(`video: ${reason}, reconnecting`);
+    this.failures++;
+    this.restart();
+  },
+  restart() {
     this.stop();
-    clearTimeout(this.retry);
-    this.retry = setTimeout(() => state.videoUp && this.start(), delay);
+    if (!state.videoUp || !state.started) return showNotice('');
+    showNotice('Reconnecting video…');
+    this.retry = setTimeout(() => this.start(), this.backoff());
   },
 };
+
+function showNotice(text) {
+  $('notice').textContent = text;
+  $('notice').hidden = !text;
+}
+// Back online after a network change (Wi-Fi switch, laptop wake): don't wait for the timers.
+window.addEventListener('online', () => video.session && video.restart());
 
 const stall = new StallWatch();
 let lastStats = null;
@@ -383,11 +603,19 @@ setInterval(async () => {
   const stats = await video.session?.videoStats();
   if (!stats) {
     $('net-chip').hidden = true;
-    $('hud-fps').textContent = '';
+    $('hud-fps').textContent = '—';
     lastStats = null;
+    net.video = false;
     return;
   }
-  if (stall.update(performance.now(), stats)) send({ type: 'keyframe' });
+  const now = performance.now();
+  if (stall.update(now, stats)) send({ type: 'keyframe' });
+  if (video.connected && stall.frames !== null && stall.frames > 0 && now - stall.progressAt > VIDEO_FROZEN_MS) {
+    stall.frames = null;
+    lastStats = null;
+    video.lost('picture frozen for 5 s');
+    return;
+  }
   // fps, loss and jitter over the last half second: the three numbers that explain "it feels laggy".
   if (lastStats) {
     const seconds = (stats.timestamp - lastStats.timestamp) / 1000 || 0.5;
@@ -399,7 +627,8 @@ setInterval(async () => {
     const jitter = Math.round((stats.jitter ?? 0) * 1000);
     const tone = loss > 3 || fps < 40 ? 'bad' : loss > 0.5 || fps < 55 || jitter > 30 ? 'warn' : 'ok';
     setChip('net-chip', `${fps} fps · ${loss.toFixed(1)}% loss · ${jitter} ms jitter`, tone);
-    $('hud-fps').textContent = `${fps} fps`;
+    $('hud-fps').textContent = String(fps);
+    Object.assign(net, { fps, loss, jitter, video: video.connected });
     $('net-chip').hidden = false;
   }
   lastStats = stats;
@@ -627,7 +856,8 @@ $('gate-form').addEventListener('submit', (event) => {
   if (typed) store('name', typed);
   sendName();
   video.start();
-  $('live').muted = false;
+  // This click is the gesture that lets sound play (#watch has none, so it may start silent).
+  applySound();
   $('live')
     .play()
     .catch(() => {});
@@ -673,6 +903,8 @@ const applyDz = () => {
 };
 $('deadzone').addEventListener('input', applyDz);
 applyDz();
+applySound();
+if (sound.sink) void useOutput(sound.sink, '');
 
 setInterval(() => {
   const pad = firstPad();

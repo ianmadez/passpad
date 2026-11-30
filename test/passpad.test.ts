@@ -205,3 +205,15 @@ describe('log redaction', () => {
     expect(redact('normal line')).toBe('normal line');
   });
 });
+
+describe('chiaki-ng rumble replies', () => {
+  it('reads motor strengths as 0-1 and rejects anything else', async () => {
+    const { parseRumble } = await import('../src/adapters/console/chiaki-console.ts');
+    expect(parseRumble(Buffer.from('{"rumble":[255,0]}'))).toEqual({ left: 1, right: 0 });
+    expect(parseRumble(Buffer.from('{"rumble":[999,-5]}'))).toEqual({ left: 1, right: 0 });
+    expect(parseRumble(Buffer.from('{"rumble":[1]}'))).toBeNull();
+    expect(parseRumble(Buffer.from('{"rumble":["a",2]}'))).toBeNull();
+    expect(parseRumble(Buffer.from('nope'))).toBeNull();
+    expect(parseRumble(Buffer.from('null'))).toBeNull();
+  });
+});

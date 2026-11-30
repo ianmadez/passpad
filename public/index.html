@@ -38,7 +38,15 @@
       <video id="live" playsinline autoplay muted></video>
       <canvas id="sim" width="1280" height="720" aria-label="Simulated console" hidden></canvas>
 
-      <p class="hud mono" id="hud" aria-live="off"><span id="hud-ms">— ms</span><span id="hud-fps"></span></p>
+      <p class="hud" id="hud" aria-live="off" title="Ping to the host laptop · video frames per second">
+        <span class="hud-dot" aria-hidden="true"></span>
+        <span class="hud-val" id="hud-ms">—</span><span class="hud-unit">ms</span>
+        <span class="hud-val" id="hud-fps">—</span><span class="hud-unit">fps</span>
+      </p>
+      <p class="countdown" id="countdown" aria-live="off" hidden></p>
+      <p class="netwarn" id="netwarn" role="status" hidden>
+        <span class="netwarn-kicker">Connection</span><span id="netwarn-text"></span>
+      </p>
       <div class="clock" id="clock" hidden>
         <span class="clock-name" id="clock-name"></span>
         <span class="clock-time mono" id="clock-time" role="timer">00:00</span>
@@ -52,7 +60,7 @@
         <form class="gate-form" id="gate-form">
           <label class="field">
             <span>Your name (so your friends know who's playing)</span>
-            <input id="your-name" maxlength="24" autocomplete="nickname" placeholder="e.g. Patrick" />
+            <input id="your-name" maxlength="24" autocomplete="nickname" placeholder="e.g. Matthew Mzizi" />
           </label>
           <button class="primary big" id="start" type="submit">Start video &amp; sound</button>
         </form>
@@ -136,6 +144,26 @@
           No touchpad on your pad? Hold <kbd>Back</kbd>+<kbd>Y</kbd> or <kbd>L3</kbd>+<kbd>R3</kbd>, or press
           <kbd>Tab</kbd>.
         </p>
+        <label class="toggle"><input id="rumble" type="checkbox" checked /> Rumble from the PS5</label>
+        <button class="ghost" id="test-rumble" type="button">Test rumble</button>
+      </div>
+
+      <!-- Both -->
+      <div class="panel">
+        <h2>Sound</h2>
+        <label class="field">
+          <span>Game volume <output id="vol-out" class="mono">100%</output></span>
+          <input id="volume" type="range" min="0" max="100" step="1" value="100" />
+        </label>
+        <div class="row">
+          <button class="ghost" id="mute" type="button" aria-pressed="false">Mute</button>
+          <button class="ghost" id="pick-output" type="button" title="Send the game sound to another device">
+            Output…
+          </button>
+        </div>
+        <select id="output" aria-label="Sound output" hidden></select>
+        <p class="hint">Plays on: <span id="output-name">System default</span></p>
+        <label class="toggle"><input id="chimes" type="checkbox" checked /> Countdown chime (last 10 s)</label>
       </div>
     </section>
 

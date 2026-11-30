@@ -6,6 +6,11 @@
   font-display: swap;
 }
 @font-face {
+  font-family: 'GTA Art Deco';
+  src: url('/fonts/GTAArtDeco-Regular.ttf') format('truetype');
+  font-display: swap;
+}
+@font-face {
   font-family: 'Jost';
   src: url('/fonts/Jost.ttf') format('truetype');
   font-weight: 100 900;
@@ -30,6 +35,7 @@
   --gap: 12px;
   --display: 'Big Shoulders', 'Arial Narrow', sans-serif;
   --body: 'Jost', system-ui, sans-serif;
+  --hud-font: 'GTA Art Deco', var(--display);
   --mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
 }
 
@@ -296,24 +302,117 @@ kbd {
   color: var(--danger);
 }
 
+/* Ping and fps: a small, quiet readout in the corner. Clearer on hover, never in the way. */
 .hud {
   position: absolute;
   top: 10px;
-  left: 12px;
+  left: 10px;
   z-index: 2;
   display: flex;
-  gap: 12px;
+  align-items: baseline;
+  gap: 3px;
   margin: 0;
-  color: rgb(255 255 255 / 85%);
-  font: 300 12px/1 var(--mono);
-  letter-spacing: 0.04em;
-  /* Readable on any picture without a box. */
-  text-shadow:
-    0 0 2px rgb(0 0 0 / 90%),
-    0 1px 3px rgb(0 0 0 / 70%);
-  pointer-events: none;
+  padding: 4px 8px 3px;
+  border-radius: 999px;
+  background: rgb(11 11 15 / 38%);
+  color: rgb(255 255 255 / 78%);
+  font: 400 12px/1 var(--hud-font);
+  letter-spacing: 0.06em;
+  opacity: 0.72;
+  transition: opacity 0.2s;
+  pointer-events: auto;
   user-select: none;
 }
+.hud:hover {
+  opacity: 1;
+}
+.hud-val {
+  font-variant-numeric: tabular-nums;
+  min-width: 2ch;
+  text-align: right;
+}
+.hud-unit {
+  margin-right: 6px;
+  font-size: 9px;
+  color: rgb(255 255 255 / 45%);
+}
+.hud-unit:last-child {
+  margin-right: 0;
+}
+.hud-dot {
+  align-self: center;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.hud[data-tone='ok'] .hud-dot {
+  background: var(--ok);
+}
+.hud[data-tone='warn'] .hud-dot {
+  background: var(--warn);
+}
+.hud[data-tone='bad'] .hud-dot {
+  background: var(--danger);
+  box-shadow: 0 0 6px var(--danger);
+}
+
+/* Last ten seconds of a turn: one big number that pulses on each second. */
+.countdown {
+  position: absolute;
+  top: 18%;
+  left: 50%;
+  translate: -50% 0;
+  z-index: 2;
+  margin: 0;
+  color: rgb(255 255 255 / 88%);
+  font: 400 clamp(48px, 9vw, 110px)/1 var(--hud-font);
+  text-shadow: 0 2px 18px rgb(0 0 0 / 60%);
+  pointer-events: none;
+}
+.countdown.beat {
+  animation: beat 0.9s var(--ease, ease-out) both;
+}
+@keyframes beat {
+  from {
+    opacity: 1;
+    scale: 1.18;
+  }
+  to {
+    opacity: 0.55;
+    scale: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .countdown.beat {
+    animation: none;
+  }
+}
+
+/* Sustained bad connection: one line, bottom-left, says what is wrong. */
+.netwarn {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 3;
+  display: grid;
+  gap: 2px;
+  max-width: min(440px, calc(100% - 24px));
+  margin: 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--danger);
+  border-radius: 4px;
+  background: var(--glass-solid);
+  font-size: 13px;
+}
+.netwarn-kicker {
+  font: 700 11px var(--display);
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--danger);
+}
+
 .notice {
   position: absolute;
   bottom: 16px;
@@ -435,6 +534,15 @@ kbd {
   border-radius: var(--radius);
   border: 1px solid var(--line);
   background: var(--ink-3);
+}
+#output {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--ink-3);
+  color: var(--fg);
+  font: inherit;
 }
 .field input[type='range'] {
   accent-color: var(--accent);

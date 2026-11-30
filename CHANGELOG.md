@@ -1,5 +1,19 @@
 # Patch notes
 
+## v0.3.0 — rumble, countdown and sound controls
+
+- **Feel the game:** the PS5's vibration now reaches the controller of whoever has the pad (needs
+  this release's chiaki-ng; works in Chrome and Edge, mostly not in Firefox). Toggle and "Test
+  rumble" in the Controller panel.
+- **Turn countdown:** the last 10 seconds of a turn show a big number and play a soft chime each
+  second, for the player and the host. Can be turned off in the Sound panel.
+- **Sound panel:** game volume, mute, and a choice of output device (speakers or headset).
+- **Video reconnects by itself:** if the picture freezes, drops or never connects, it rebuilds
+  quietly and says "Reconnecting video…".
+- **Connection warning:** when the connection is bad for a couple of seconds, a small banner says
+  what's wrong (high ping, packet loss, low fps, jitter, or no reply from the host).
+- **New ping/fps readout:** smaller and cleaner in the top-left, with a green/yellow/red dot.
+
 ## v0.2.3 — the starter works on Windows PowerShell
 
 - **Fixed "No published fingerprint for bun-windows-x64.zip":** GitHub sends checksum files as

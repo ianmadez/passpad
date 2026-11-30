@@ -16,6 +16,7 @@ Each page opens one socket. Messages are JSON text, plus binary controller frame
 | `input`   | `buttons`, `sticks`, `triggers` (host only, about 30 per second)                                             | guest input reaches the PS5 |
 | `frame`   | simulator state                                                                                              | simulated console only      |
 | `pong`    | `t`                                                                                                          | reply to `ping`             |
+| `rumble`  | `left`, `right` (0-1 motor strength)                                                                         | the PS5 vibrates the pad; only to the guest who has it |
 
 ## Page → server
 

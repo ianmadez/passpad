@@ -42,9 +42,19 @@ function main(): void {
   console.log(`${APP_NAME} ${VERSION} starting (${process.platform}, Bun ${process.versions.bun ?? '?'})`);
   const config = readConfig();
   const simulator = config.console.kind === 'simulated' ? new SimulatedConsole() : null;
-  const device: ConsoleAdapter =
-    config.console.kind === 'chiaki' ? new ChiakiConsole({ port: config.console.inputPort }) : simulator!;
   let gateway: ControlGateway | null = null;
+  let arbiterRef: ControlArbiter | null = null;
+  const device: ConsoleAdapter =
+    config.console.kind === 'chiaki'
+      ? new ChiakiConsole({
+          port: config.console.inputPort,
+          // Only the guest holding the pad feels it; the host's own pad is on the PS5 already.
+          onRumble: (left, right) => {
+            const controller = arbiterRef?.snapshot().controller;
+            if (controller) gateway?.sendTo(controller, { type: 'rumble', left, right });
+          },
+        })
+      : simulator!;
   let videoUp = false;
 
   let lastController: string | null = null;
@@ -58,6 +68,7 @@ function main(): void {
       gateway?.broadcast({ type: 'control', ...control });
     },
   });
+  arbiterRef = arbiter;
   setInterval(() => arbiter.tick(), 1000).unref();
   const keyframes = new KeyframeRequests({
     send: device.requestKeyframe ? () => device.requestKeyframe?.() : null,
