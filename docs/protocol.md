@@ -5,17 +5,17 @@ Each page opens one socket. Messages are JSON text, plus binary controller frame
 
 ## Server → page
 
-| type      | fields                                                                                                       | when                        |
-| --------- | ------------------------------------------------------------------------------------------------------------ | --------------------------- |
-| `hello`   | `you`, `role`, `guests`, `online`, `names`, `control`, `chiaki`, `video`, `console`, `serverNow`, `shareUrl` | on connect                  |
-| `control` | `controller` (guest id or null), `endsAt`, `turnMinutes`, `requests`                                         | lock or timer changes       |
-| `online`  | `names`: ids with a page open (`host` for the host)                                                          | someone connects or leaves  |
-| `names`   | `names`: id → display name                                                                                   | someone sets their name     |
-| `chiaki`  | `status` (`missing`, `unpaired`, `idle`, `connecting`, `streaming`), `quality`                               | PS5 link changes            |
-| `video`   | `up`                                                                                                         | stream starts or stops      |
-| `input`   | `buttons`, `sticks`, `triggers` (host only, about 30 per second)                                             | guest input reaches the PS5 |
-| `frame`   | simulator state                                                                                              | simulated console only      |
-| `pong`    | `t`                                                                                                          | reply to `ping`             |
+| type      | fields                                                                                                       | when                                                   |
+| --------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
+| `hello`   | `you`, `role`, `guests`, `online`, `names`, `control`, `chiaki`, `video`, `console`, `serverNow`, `shareUrl` | on connect                                             |
+| `control` | `controller` (guest id or null), `endsAt`, `turnMinutes`, `requests`                                         | lock or timer changes                                  |
+| `online`  | `names`: ids with a page open (`host` for the host)                                                          | someone connects or leaves                             |
+| `names`   | `names`: id → display name                                                                                   | someone sets their name                                |
+| `chiaki`  | `status` (`missing`, `unpaired`, `idle`, `connecting`, `streaming`), `quality`                               | PS5 link changes                                       |
+| `video`   | `up`                                                                                                         | stream starts or stops                                 |
+| `input`   | `buttons`, `sticks`, `triggers` (host only, about 30 per second)                                             | guest input reaches the PS5                            |
+| `frame`   | simulator state                                                                                              | simulated console only                                 |
+| `pong`    | `t`                                                                                                          | reply to `ping`                                        |
 | `rumble`  | `left`, `right` (0-1 motor strength)                                                                         | the PS5 vibrates the pad; only to the guest who has it |
 
 ## Page → server
