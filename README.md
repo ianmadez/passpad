@@ -38,7 +38,7 @@ small group of 3–5.
   `passpad-windows.zip` from Releases, unzip it, double-click **START-PassPad.cmd** and answer the
   questions.
 - **Friends:** install Tailscale and accept the host's invite, then double-click
-  **JOIN-PassPad.cmd** (or open `http://<host's Tailscale address>:3000` in Firefox). Plug in a
+  **JOIN-PassPad.cmd** (or open `http://<host's Tailscale address>:3000` in Chrome or Edge). Plug in a
   controller and press a button.
 
 | Extra                         | How                                                  |

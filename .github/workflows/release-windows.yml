@@ -96,7 +96,7 @@ jobs:
         working-directory: passpad
         run: |
           zip -qr ../passpad-windows.zip START-PassPad.cmd JOIN-PassPad.cmd UPDATE-PassPad.cmd README.md LICENSE THIRD_PARTY_NOTICES.md \
-            SETUP-GUIDE.md CHANGELOG.md package.json bun.lock tsconfig.json src public scripts/start-host.ps1 scripts/join.ps1 mediamtx chiaki
+            SETUP-GUIDE.md CHANGELOG.md package.json bun.lock tsconfig.json src public scripts/start-host.ps1 scripts/join.ps1 scripts/ui.ps1 mediamtx chiaki
           cd .. && sha256sum passpad-windows.zip | cut -d' ' -f1 > passpad-windows.zip.sha256
       - uses: actions/upload-artifact@v4
         with:

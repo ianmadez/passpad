@@ -6,7 +6,7 @@ About 10 minutes, once. After that it's one double-click.
 
 - Your PS5, switched on, connected to your home network. A network cable to the router is best.
 - A Windows 10 or 11 laptop on the same home network. It doesn't need to be a gaming laptop.
-- Firefox is recommended, and any browser works.
+- Chrome or Edge is recommended (controller rumble works there); any browser works.
 
 ## 1. Get PassPad
 

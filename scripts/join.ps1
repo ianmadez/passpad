@@ -1,51 +1,70 @@
 <#
   PassPad friend side (Windows). Run it through JOIN-PassPad.cmd.
   Installs Tailscale if needed, shows your Tailscale address (send it to the host once),
-  checks the link to the host and opens the PassPad page in Firefox.
+  checks the link to the host and opens the PassPad page.
 #>
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 $Saved = Join-Path $Root 'join.txt'
+. (Join-Path $PSScriptRoot 'ui.ps1')
 
-function Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text -ForegroundColor $Color }
-function Fail([string]$Text) { Say "  XX  $Text" Red; Read-Host '  Press Enter to close'; exit 1 }
+function Fail([string]$Text) { Bad $Text; Close-Window; exit 1 }
 
-Clear-Host
-Write-Host ''
-Write-Host '   PASS' -NoNewline; Write-Host 'PAD' -ForegroundColor Red -NoNewline; Write-Host '   join a friend' -ForegroundColor DarkGray
-Write-Host ''
+$Version = ''
+try { $Version = (Get-Content (Join-Path $Root 'package.json') -Raw | ConvertFrom-Json).version } catch { }
+Banner 'join a friend' $Version
 
+Step 'Tailscale (the private link to the host)'
 $ts = (Get-Command tailscale.exe -ErrorAction SilentlyContinue).Source
 if (-not $ts) { $ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe' }
 if (-not (Test-Path $ts)) {
   if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
-    Say '  Installing Tailscale. Windows may ask for permission: click Yes.' Yellow
+    Warn 'Installing Tailscale. Windows may ask for permission: click Yes.'
     winget install --id Tailscale.Tailscale -e --silent --accept-package-agreements --accept-source-agreements | Out-Host
   }
   if (-not (Test-Path $ts)) { Start-Process 'https://tailscale.com/download/windows'; Fail 'Install Tailscale from the page that opened, then run this again.' }
 }
 $me = (& $ts ip -4 2>$null | Select-Object -First 1)
 if (-not $me) {
-  Say '  Sign in to Tailscale in the browser window that opens.' Yellow
+  Warn 'Sign in to Tailscale in the browser window that opens.'
   Start-Process $ts -ArgumentList 'up' -WindowStyle Hidden
   for ($i = 0; $i -lt 120 -and -not $me; $i++) { Start-Sleep 2; $me = (& $ts ip -4 2>$null | Select-Object -First 1) }
   if (-not $me) { Fail 'Tailscale is not signed in yet.' }
 }
-Say "  Your Tailscale address: $me   (the host types this in once)" Green
+Good 'Signed in'
+Card 'Your Tailscale address' @($me, 'Send it to the host once; they type it in.')
 
-$hostIp = if (Test-Path $Saved) { "$(Get-Content $Saved -Raw)".Trim() } else { '' }
+Step 'The host'
+$hostIp = ''
+if (Test-Path $Saved) { $hostIp = "$(Get-Content $Saved -Raw)".Trim() }
 if (-not $hostIp) {
-  do { $hostIp = (Read-Host "  Host's Tailscale address (starts with 100.)").Trim() } until ($hostIp -match '^\d{1,3}(\.\d{1,3}){3}$')
+  do { $hostIp = (Ask "Host's Tailscale address (starts with 100.):").Trim() } until ($hostIp -match '^\d{1,3}(\.\d{1,3}){3}$')
   Set-Content $Saved $hostIp -Encoding ASCII
+} else {
+  Good "Saved host: $hostIp"
+  Hint 'Wrong host? Delete join.txt next to this file and run again.'
 }
 
 $ping = (& $ts ping --c 3 $hostIp 2>&1) -join ' '
-if ($ping -match 'via DERP') { Say '  Connected, but through a relay: expect extra delay. Restarting Tailscale on both sides often fixes it.' Yellow }
-elseif ($ping -match 'pong') { Say '  Direct connection to the host. Nice.' Green }
-else { Say '  The host is not reachable yet. Is PassPad running on their side?' Yellow }
+if ($ping -match 'via DERP') {
+  Warn 'Connected, but through a relay: expect extra delay.'
+  Hint 'Restarting Tailscale on both laptops often fixes it.'
+} elseif ($ping -match 'pong') { Good 'Direct connection to the host' }
+else { Warn 'The host is not reachable yet. Is PassPad running on their side?' }
 
+Step 'Opening PassPad'
 $url = "http://$($hostIp):3000"
-$firefox = @("$env:ProgramFiles\Mozilla Firefox\firefox.exe", "${env:ProgramFiles(x86)}\Mozilla Firefox\firefox.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-if ($firefox) { Start-Process $firefox $url } else { Start-Process $url }
-Say "  Opened $url. Plug in your controller and press a button on it." Green
-Start-Sleep 4
+# Chrome or Edge first: they can vibrate the controller (rumble); Firefox mostly cannot.
+$browsers = @(
+  "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+  "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+  "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe",
+  "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+  "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
+  "$env:ProgramFiles\Mozilla Firefox\firefox.exe",
+  "${env:ProgramFiles(x86)}\Mozilla Firefox\firefox.exe"
+)
+$browser = $browsers | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($browser) { Start-Process $browser $url } else { Start-Process $url }
+Card 'Ready' @($url, 'Plug in your controller and press a button on it.')
+Start-Sleep 5

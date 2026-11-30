@@ -15,6 +15,10 @@
 - **New ping/fps readout:** smaller and cleaner in the top-left, with a green/yellow/red dot.
 - **One-click updates:** double-click `UPDATE-PassPad.cmd` to get the newest release. It closes a
   running PassPad first and keeps your settings and PS5 pairing.
+- **New look for the starters:** START, JOIN and UPDATE now share PassPad's colours, with numbered
+  steps, clear ticks and warnings, and a box with the one address you need.
+- **JOIN opens Chrome or Edge first** (Firefox if neither is there), so rumble works.
+- **Placeholder name:** the name box now suggests "Matthew Mzizi".
 
 ## v0.2.3 — the starter works on Windows PowerShell
 

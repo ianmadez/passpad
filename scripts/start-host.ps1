@@ -28,16 +28,14 @@ $TailnetRange = '100.64.0.0/10'
 
 # ---------------------------------------------------------------- output helpers
 
-function Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text -ForegroundColor $Color }
-function Step([string]$Text) { Write-Host ''; Write-Host "  >> $Text" -ForegroundColor Cyan }
-function Good([string]$Text) { Write-Host "     OK  $Text" -ForegroundColor Green }
-function Warn([string]$Text) { Write-Host "     !!  $Text" -ForegroundColor Yellow }
+. (Join-Path $PSScriptRoot 'ui.ps1')
+$Version = ''
+try { $Version = (Get-Content (Join-Path $Root 'package.json') -Raw | ConvertFrom-Json).version } catch { }
 $IssuesUrl = 'https://github.com/ianmadez/passpad/issues/new'
 $LogDir = Join-Path $Root 'logs'
 
 function Fail([string]$Text) {
-  Write-Host ''
-  Write-Host "  XX  $Text" -ForegroundColor Red
+  Bad $Text
   Write-Host ''
   # Everything this window printed is in logs\starter.log; offer to copy it or report it.
   $log = ''
@@ -46,25 +44,16 @@ function Fail([string]$Text) {
   if (Test-Path $file) { $log = (Get-Content $file -Tail 80) -join "`n" }
   $log = $log -replace '([a-z]+://)[^@\s/]+@', '$1***@' -replace '(PASS[A-Z_]*\s*[=:]\s*)\S+', '$1***'
   $report = "PassPad starter problem: $Text`nWindows: $([Environment]::OSVersion.VersionString)`n`n$log"
-  try { Set-Clipboard -Value $report; Write-Host '  The details are copied: paste them to whoever helps you.' -ForegroundColor Yellow } catch { }
-  $answer = Read-Host '  Open a bug report on GitHub with these details? (y/N)'
+  try { Set-Clipboard -Value $report; Hint 'The details are copied: paste them to whoever helps you.' } catch { }
+  $answer = Ask 'Open a bug report on GitHub with these details? (y/N)'
   if ($answer -match '^[yY]') {
     Add-Type -AssemblyName System.Web
     $body = "**What happened?**`n`n`n**Details** (full version is on your clipboard)`n``````n$($report.Substring(0, [Math]::Min(5000, $report.Length)))`n``````"
     $url = "$($IssuesUrl)?title=$([Web.HttpUtility]::UrlEncode('[starter] ' + $Text))&labels=bug&body=$([Web.HttpUtility]::UrlEncode($body))"
     Start-Process $url
   }
-  Read-Host '  Press Enter to close'
+  Close-Window
   exit 1
-}
-
-function Banner {
-  Clear-Host
-  Write-Host ''
-  Write-Host '   PASS' -ForegroundColor White -NoNewline
-  Write-Host 'PAD' -ForegroundColor Red -NoNewline
-  Write-Host '   share your PS5 with friends, from the browser' -ForegroundColor DarkGray
-  Write-Host '   ---------------------------------------------------------' -ForegroundColor DarkGray
 }
 
 # ---------------------------------------------------------------- settings file
@@ -252,7 +241,7 @@ function Run-Setup([hashtable]$Cfg, [hashtable]$Ts) {
     Say '     (it starts with 100.). Type one address, press Enter, repeat. Empty line when done (max 4).' White
     $list = @()
     while ($list.Count -lt 4) {
-      $entry = (Read-Host "     Friend $($list.Count + 1) Tailscale address").Trim()
+      $entry = (Ask "Friend $($list.Count + 1) Tailscale address:").Trim()
       if (-not $entry) { break }
       if (Test-Ipv4 $entry) { $list += $entry } else { Warn 'That does not look like an address like 100.101.102.103' }
     }
@@ -270,7 +259,7 @@ function Run-Setup([hashtable]$Cfg, [hashtable]$Ts) {
       Good "Found $($ps5.Name) at $($ps5.Ip)"
     } else {
       Say '     Could not find it automatically. On the PS5: Settings > Network > View Connection Status > IPv4 Address.' White
-      do { $ip = (Read-Host '     PS5 IP address').Trim() } until (Test-Ipv4 $ip)
+      do { $ip = (Ask 'PS5 IP address:').Trim() } until (Test-Ipv4 $ip)
       $Cfg['PS5_HOST_IP'] = $ip
     }
   }
@@ -283,7 +272,7 @@ function Run-Setup([hashtable]$Cfg, [hashtable]$Ts) {
   if (-not $Cfg['MEDIAMTX_API_PASS']) { $Cfg['MEDIAMTX_API_PASS'] = New-Secret }
   Write-EnvFile $EnvFile $Cfg
 
-  $answer = Read-Host '     Put a PassPad shortcut on the desktop? (Y/n)'
+  $answer = Ask 'Put a PassPad shortcut on the desktop? (Y/n)'
   if ($answer -notmatch '^[nN]') { New-Shortcut ([Environment]::GetFolderPath('Desktop')) }
   return $Cfg
 }
@@ -364,7 +353,7 @@ function Get-MediamtxHash([string]$Pass) {
 }
 
 function Run-PassPad {
-  Banner
+  Banner '' $Version
   $ts = Ensure-Tailscale
   $bun = Install-Bun
   $mtx = Install-Mediamtx
@@ -398,9 +387,8 @@ function Run-PassPad {
   Start-Sleep 2
   Start-Process "http://127.0.0.1:$Port/#watch"
 
-  Write-Host ''
-  Say "   PassPad is running. Friends open:  http://$($ts.Ip):$Port" Green
-  Say '   Keep this window open while you play. Close it (or press Ctrl+C) to stop.' DarkGray
+  Card 'PassPad is running' @("Friends open   http://$($ts.Ip):$Port", "This laptop    http://127.0.0.1:$Port")
+  Hint 'Keep this window open while you play. Close it (or press Ctrl+C) to stop.'
   Write-Host ''
 
   try {
@@ -418,7 +406,7 @@ function Run-PassPad {
 # ---------------------------------------------------------------- doctor
 
 function Run-Doctor {
-  Banner
+  Banner 'health check: Tailscale, PS5, firewall, downloads' $Version
   Step 'Checking everything'
   $cfg = Read-EnvFile $EnvFile
   $ts = Find-Tailscale
@@ -448,18 +436,18 @@ function Run-Doctor {
   if ($plan -notmatch 'High performance|Ultimate') { Say '     Tip: plug the laptop in and pick "Best performance" in Windows power settings.' DarkGray }
   Say '     Tip: a network cable from the PS5 to the router makes the stream much smoother.' DarkGray
   Write-Host ''
-  Read-Host '  Press Enter to close'
+  Close-Window
 }
 
 # ---------------------------------------------------------------- update / autostart
 
 function Run-Update {
-  Banner
+  Banner 'update to the newest release' $Version
   Step 'Checking for a newer PassPad'
   $api = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest" -UseBasicParsing
   $current = (Get-Content (Join-Path $Root 'package.json') -Raw | ConvertFrom-Json).version
   $latest = $api.tag_name -replace '^v', ''
-  if ($latest -eq $current) { Good "You have the newest version ($current)"; Read-Host '  Press Enter to close'; return }
+  if ($latest -eq $current) { Good "You have the newest version ($current)"; Close-Window; return }
   $asset = $api.assets | Where-Object { $_.name -eq 'passpad-windows.zip' }
   $sum = $api.assets | Where-Object { $_.name -eq 'passpad-windows.zip.sha256' }
   if (-not $asset -or -not $sum) { Fail 'The newest release has no Windows package yet.' }
@@ -482,7 +470,7 @@ function Run-Update {
   Remove-Item $zip, $tmp -Recurse -Force
   Good "Updated $current -> $latest"
   Say '     Start it again with START-PassPad.cmd (the new chiaki-ng downloads on first start).' DarkGray
-  Read-Host '  Press Enter to close'
+  Close-Window
 }
 
 function Toggle-Autostart {
@@ -490,7 +478,7 @@ function Toggle-Autostart {
   $link = Join-Path $startup 'PassPad.lnk'
   if (Test-Path $link) { Remove-Item $link; Good 'PassPad will no longer start with Windows.' }
   else { New-Shortcut $startup; Good 'PassPad will start when you sign in to Windows.' }
-  Read-Host '  Press Enter to close'
+  Close-Window
 }
 
 New-Item -ItemType Directory -Force $LogDir | Out-Null
