@@ -41,12 +41,12 @@ small group of 3–5.
   **JOIN-PassPad.cmd** (or open `http://<host's Tailscale address>:3000` in Firefox). Plug in a
   controller and press a button.
 
-| Extra                         | How                                         |
-| ----------------------------- | ------------------------------------------- |
-| Check that everything is fine | `START-PassPad.cmd doctor`                  |
-| Change friends / PS5 address  | `START-PassPad.cmd setup`                   |
-| Update PassPad                | `START-PassPad.cmd update`                  |
-| Start with Windows            | `START-PassPad.cmd autostart` (again = off) |
+| Extra                         | How                                                  |
+| ----------------------------- | ---------------------------------------------------- |
+| Check that everything is fine | `START-PassPad.cmd doctor`                           |
+| Change friends / PS5 address  | `START-PassPad.cmd setup`                            |
+| Update PassPad                | `UPDATE-PassPad.cmd` (or `START-PassPad.cmd update`) |
+| Start with Windows            | `START-PassPad.cmd autostart` (again = off)          |
 
 On the page: **Screenshot** saves a PNG and **Record** saves a WebM clip (press again to stop). Any
 controller works; XInput pads without a touchpad use **Back+Y**, **L3+R3** or the **Tab** key for

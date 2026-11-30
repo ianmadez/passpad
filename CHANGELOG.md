@@ -13,6 +13,8 @@
 - **Connection warning:** when the connection is bad for a couple of seconds, a small banner says
   what's wrong (high ping, packet loss, low fps, jitter, or no reply from the host).
 - **New ping/fps readout:** smaller and cleaner in the top-left, with a green/yellow/red dot.
+- **One-click updates:** double-click `UPDATE-PassPad.cmd` to get the newest release. It closes a
+  running PassPad first and keeps your settings and PS5 pairing.
 
 ## v0.2.3 — the starter works on Windows PowerShell
 

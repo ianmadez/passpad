@@ -466,6 +466,13 @@ function Run-Update {
   $sha = ((Get-Text $sum.browser_download_url) -split '\s+')[0]
   $zip = Join-Path $env:TEMP 'passpad-update.zip'
   Get-Verified $asset.browser_download_url $zip $sha
+  # A running PassPad holds its files open (chiaki-ng, MediaMTX, Bun): close it so nothing is half-replaced.
+  $running = Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($Vendor, [StringComparison]::OrdinalIgnoreCase) }
+  if ($running) {
+    Step 'Closing the running PassPad'
+    $running | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+  }
   $tmp = Join-Path $env:TEMP 'passpad-update'
   Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
   Expand-Archive $zip $tmp -Force
@@ -474,6 +481,7 @@ function Run-Update {
   Remove-Item (Join-Path $Vendor 'chiaki') -Recurse -Force -ErrorAction SilentlyContinue  # re-downloaded to match
   Remove-Item $zip, $tmp -Recurse -Force
   Good "Updated $current -> $latest"
+  Say '     Start it again with START-PassPad.cmd (the new chiaki-ng downloads on first start).' DarkGray
   Read-Host '  Press Enter to close'
 }
 
