@@ -19,6 +19,18 @@
   steps, clear ticks and warnings, and a box with the one address you need.
 - **JOIN opens Chrome or Edge first** (Firefox if neither is there), so rumble works.
 - **Placeholder name:** the name box now suggests "Matthew Mzizi".
+- **Starters never just close any more:** if Tailscale is missing, not running, switched off or signed
+  out, START and JOIN say so, start it or open its sign-in page, and keep checking by themselves
+  instead of quitting. The same goes for the internet (downloads retry), the PS5 (and its address
+  is followed if the router changes it), ports another program is using, a PassPad already running,
+  and, for friends, the host's PassPad not being up yet or not having added them.
+- **Keeps watch while you play:** a crashing part is restarted (and reported if it keeps crashing),
+  and the host window says when Tailscale drops.
+- **Problem reports in one keypress:** when something fails, pressing Enter sends the report
+  (passwords, user and PC names removed). Until the report service is switched on, it opens a
+  pre-filled GitHub issue instead.
+- **Updates catch rebuilt releases:** UPDATE-PassPad.cmd now notices a new build even when the
+  version number is the same.
 
 ## v0.2.3 — the starter works on Windows PowerShell
 

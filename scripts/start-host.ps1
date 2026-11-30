@@ -31,27 +31,14 @@ $TailnetRange = '100.64.0.0/10'
 . (Join-Path $PSScriptRoot 'ui.ps1')
 $Version = ''
 try { $Version = (Get-Content (Join-Path $Root 'package.json') -Raw | ConvertFrom-Json).version } catch { }
-$IssuesUrl = 'https://github.com/ianmadez/passpad/issues/new'
 $LogDir = Join-Path $Root 'logs'
 
 function Fail([string]$Text) {
   Bad $Text
   Write-Host ''
-  # Everything this window printed is in logs\starter.log; offer to copy it or report it.
-  $log = ''
+  # Everything this window printed is in logs\starter.log: it goes into the report.
   try { Stop-Transcript | Out-Null } catch { }
-  $file = Join-Path $LogDir 'starter.log'
-  if (Test-Path $file) { $log = (Get-Content $file -Tail 80) -join "`n" }
-  $log = $log -replace '([a-z]+://)[^@\s/]+@', '$1***@' -replace '(PASS[A-Z_]*\s*[=:]\s*)\S+', '$1***'
-  $report = "PassPad starter problem: $Text`nWindows: $([Environment]::OSVersion.VersionString)`n`n$log"
-  try { Set-Clipboard -Value $report; Hint 'The details are copied: paste them to whoever helps you.' } catch { }
-  $answer = Ask 'Open a bug report on GitHub with these details? (y/N)'
-  if ($answer -match '^[yY]') {
-    Add-Type -AssemblyName System.Web
-    $body = "**What happened?**`n`n`n**Details** (full version is on your clipboard)`n``````n$($report.Substring(0, [Math]::Min(5000, $report.Length)))`n``````"
-    $url = "$($IssuesUrl)?title=$([Web.HttpUtility]::UrlEncode('[starter] ' + $Text))&labels=bug&body=$([Web.HttpUtility]::UrlEncode($body))"
-    Start-Process $url
-  }
+  Send-ProblemReport $Text (Join-Path $LogDir 'starter.log') 'starter'
   Close-Window
   exit 1
 }
@@ -86,20 +73,23 @@ function New-Secret {
 # ---------------------------------------------------------------- downloads
 
 function Get-Verified([string]$Url, [string]$Dest, [string]$ExpectedSha) {
-  Say "     downloading $(Split-Path $Url -Leaf) ..." DarkGray
-  Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
+  $file = Split-Path $Url -Leaf
+  Say "     downloading $file ..." DarkGray
+  try {
+    Invoke-WithRetry { Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing -TimeoutSec 600 } "Downloading $file" | Out-Null
+  } catch {
+    Fail "Could not download $file. Check this laptop's internet connection, then run START-PassPad.cmd again."
+  }
   $actual = (Get-FileHash -Algorithm SHA256 $Dest).Hash.ToLower()
   if ($actual -ne $ExpectedSha.ToLower()) {
     Remove-Item $Dest -Force
-    Fail "Download check failed for $(Split-Path $Url -Leaf) (the file did not match its published fingerprint). Try again later."
+    Fail "Download check failed for $file (the file did not match its published fingerprint). Try again later."
   }
 }
 
 function Get-Text([string]$Url) {
-  # GitHub release assets come back as octet-stream; PS 5.1 then gives .Content as byte[].
-  $c = (Invoke-WebRequest -Uri $Url -UseBasicParsing).Content
-  if ($c -is [byte[]]) { return [Text.Encoding]::UTF8.GetString($c) }
-  return [string]$c
+  try { return (Invoke-WithRetry { Get-WebText $Url } "Reading $(Split-Path $Url -Leaf)") }
+  catch { Fail "Could not reach GitHub to read $(Split-Path $Url -Leaf). Check the internet connection, then run again." }
 }
 
 function Find-Sha([string]$SumsText, [string]$FileName) {
@@ -168,52 +158,24 @@ function Install-Chiaki {
 
 # ---------------------------------------------------------------- Tailscale
 
-function Find-Tailscale {
-  $cmd = Get-Command tailscale.exe -ErrorAction SilentlyContinue
-  if ($cmd) { return $cmd.Source }
-  $default = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
-  if (Test-Path $default) { return $default }
-  return $null
-}
-
 function Ensure-Tailscale {
   Step 'Tailscale (the private link between you and your friends)'
-  $ts = Find-Tailscale
-  if (-not $ts) {
-    if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
-      Say '     Installing Tailscale. Windows may ask for permission: click Yes.' Yellow
-      winget install --id Tailscale.Tailscale -e --silent --accept-package-agreements --accept-source-agreements | Out-Host
-      $ts = Find-Tailscale
-    }
-    if (-not $ts) {
-      Start-Process 'https://tailscale.com/download/windows'
-      Fail 'Please install Tailscale from the page that just opened, then double-click START-PassPad.cmd again.'
-    }
-  }
-  $ip = (& $ts ip -4 2>$null | Select-Object -First 1)
-  if (-not $ip) {
-    Say '     Sign in to Tailscale in the browser window that opens (use the account your friends invited you to).' Yellow
-    Start-Process $ts -ArgumentList 'up' -WindowStyle Hidden
-    for ($i = 0; $i -lt 120 -and -not $ip; $i++) {
-      Start-Sleep 2
-      $ip = (& $ts ip -4 2>$null | Select-Object -First 1)
-    }
-    if (-not $ip) { Fail 'Tailscale is not signed in yet. Sign in from the Tailscale icon by the clock, then try again.' }
-  }
-  Good "This laptop's Tailscale address: $ip"
-  return @{ Exe = $ts; Ip = "$ip".Trim() }
+  return (Connect-Tailscale 'Use the account your friends were invited to.')
 }
 
 # ---------------------------------------------------------------- PS5
 
-function Find-PS5 {
-  # PlayStation discovery: a broadcast "SRCH" on UDP 9302 makes every PS5 on the network answer.
+function Find-PS5([string]$Target = '') {
+  # PlayStation discovery: a "SRCH" on UDP 9302 makes a PS5 answer, awake or in rest mode.
+  # Broadcast finds any PS5 on the network; a target address asks just that one.
   $udp = New-Object Net.Sockets.UdpClient
   try {
     $udp.EnableBroadcast = $true
     $udp.Client.ReceiveTimeout = 2500
     $msg = [Text.Encoding]::ASCII.GetBytes("SRCH * HTTP/1.1`ndevice-discovery-protocol-version:00030010`n")
-    [void]$udp.Send($msg, $msg.Length, (New-Object Net.IPEndPoint ([Net.IPAddress]::Broadcast), 9302))
+    $to = [Net.IPAddress]::Broadcast
+    if ($Target) { $to = [Net.IPAddress]::Parse($Target) }
+    [void]$udp.Send($msg, $msg.Length, (New-Object Net.IPEndPoint $to, 9302))
     $from = New-Object Net.IPEndPoint ([Net.IPAddress]::Any), 0
     $reply = [Text.Encoding]::ASCII.GetString($udp.Receive([ref]$from))
     $name = if ($reply -match 'host-name:(.+)') { $Matches[1].Trim() } else { 'PS5' }
@@ -226,6 +188,59 @@ function Find-PS5 {
 }
 
 function Test-Ipv4([string]$Text) { return $Text -match '^\d{1,3}(\.\d{1,3}){3}$' }
+
+<# Before starting: is the PS5 there? Follows it if the router gave it a new address. #>
+function Ensure-PS5([hashtable]$Cfg) {
+  $ip = $Cfg['PS5_HOST_IP']
+  if (Find-PS5 $ip) { Good "PS5 answers at $ip"; return }
+  $script:Ps5 = Find-PS5
+  if (-not $script:Ps5) {
+    $ok = Wait-Until { $script:Ps5 = Find-PS5; [bool]$script:Ps5 } 'The PS5 is not answering on the network.' @(
+      'Turn it on, or use rest mode with "Stay connected to the internet" on',
+      '(PS5: Settings > System > Power Saving > Features Available in Rest Mode).',
+      'The PS5 and this laptop must be on the same home network.'
+    ) 10 3
+    if (-not $ok) { Warn 'Starting anyway. Press "Connect PS5" on the page once the PS5 is on.'; return }
+  }
+  if ($script:Ps5.Ip -ne $ip) {
+    $Cfg['PS5_HOST_IP'] = $script:Ps5.Ip
+    Write-EnvFile $EnvFile $Cfg
+    Good "The PS5 moved to $($script:Ps5.Ip); settings updated"
+  } else { Good "PS5 answers at $ip" }
+}
+
+<# Ports PassPad needs: the page (3000), and MediaMTX's RTSP, WebRTC, API and video ports. #>
+function Get-BusyPorts {
+  $busy = @()
+  foreach ($p in @($Port, 8554, 8889, 9997)) {
+    $c = Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c) { $busy += [pscustomobject]@{ Port = $p; Proc = (Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue) } }
+  }
+  $u = Get-NetUDPEndpoint -LocalPort 8189 -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($u) { $busy += [pscustomobject]@{ Port = 8189; Proc = (Get-Process -Id $u.OwningProcess -ErrorAction SilentlyContinue) } }
+  return , $busy
+}
+
+function Ensure-PortsFree {
+  $busy = Get-BusyPorts
+  if ($busy.Count -eq 0) { return }
+  $ours = @($busy | Where-Object { $_.Proc -and $_.Proc.Path -and $_.Proc.Path.StartsWith($Vendor, [StringComparison]::OrdinalIgnoreCase) })
+  if ($ours.Count -gt 0) {
+    Warn 'PassPad is already running (another window, or one that did not close properly).'
+    $answer = Ask 'Close that one and start fresh? (Y/n)'
+    if ($answer -match '^[nN]') { Fail 'PassPad is already running. Close the other PassPad window, then try again.' }
+    $ours | ForEach-Object { Stop-Process -Id $_.Proc.Id -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 2
+  }
+  $others = @(Get-BusyPorts)
+  if ($others.Count -eq 0) { Good 'Ports free'; return }
+  $names = ($others | ForEach-Object { "$($_.Port) ($(if ($_.Proc) { $_.Proc.ProcessName } else { 'unknown' }))" }) -join ', '
+  $ok = Wait-Until { (Get-BusyPorts).Count -eq 0 } "Another program is using ports PassPad needs: $names." @(
+    'Close that program; this window carries on by itself once the ports are free.'
+  ) 10 3
+  if (-not $ok) { Fail "Ports in use by another program: $names." }
+  Good 'Ports free'
+}
 
 # ---------------------------------------------------------------- setup questions
 
@@ -322,7 +337,7 @@ foreach (`$p in @('$BunExe', '$MediamtxExe')) {
 # ---------------------------------------------------------------- chiaki-ng pairing
 
 function Ensure-Paired([string]$ChiakiExe) {
-  $hosts = & $ChiakiExe list 2>$null | Where-Object { $_ -match '^Host:' }
+  $hosts = ((Invoke-Native $ChiakiExe @('list')).Out -split "`n") | Where-Object { $_ -match '^Host:' }
   if ($hosts) { Good "PS5 paired ($(($hosts | Select-Object -First 1) -replace '^Host:\s*', ''))"; return }
   Step 'Pair the PS5 (one time, about 2 minutes)'
   Say '     1. On the PS5: Settings > System > Remote Play > turn on Enable Remote Play.' White
@@ -332,7 +347,7 @@ function Ensure-Paired([string]$ChiakiExe) {
   Say '        Tip: use a free second PSN account so your friends never touch your saves.' DarkGray
   Say '     4. When it says it is registered, close the chiaki-ng window.' White
   Start-Process $ChiakiExe -Wait
-  $hosts = & $ChiakiExe list 2>$null | Where-Object { $_ -match '^Host:' }
+  $hosts = ((Invoke-Native $ChiakiExe @('list')).Out -split "`n") | Where-Object { $_ -match '^Host:' }
   if (-not $hosts) { Fail 'The PS5 is not paired yet. Run START-PassPad.cmd again to retry.' }
   Good 'PS5 paired'
 }
@@ -369,9 +384,18 @@ function Run-PassPad {
   if (-not (Test-Path (Join-Path $Root 'node_modules\ws'))) {
     Step 'Installing the server'
     Push-Location $Root
-    & $bun install --frozen-lockfile --production | Out-Host
-    Pop-Location
+    try {
+      Invoke-WithRetry {
+        $r = Invoke-Native $bun @('install', '--frozen-lockfile', '--production')
+        if ($r.Code -ne 0) { throw "bun install exited with $($r.Code): $($r.Out)" }
+      } 'Installing the server' | Out-Null
+    } catch { Fail "Could not install the server: $($_.Exception.Message)" } finally { Pop-Location }
+    Good 'Server installed'
   }
+
+  Step 'Checking the PS5 and this laptop'
+  Ensure-PS5 $cfg
+  Ensure-PortsFree
 
   Step 'Starting PassPad'
   $mtxEnv = @{
@@ -384,18 +408,41 @@ function Run-PassPad {
 
   $mtxProc = Start-Supervised 'video' $mtx @("`"$(Join-Path $Root 'mediamtx\mediamtx.yml')`"") $mtxEnv 'AboveNormal'
   $srvProc = Start-Supervised 'server' $bun @('src/main.ts') $serverEnv 'AboveNormal'
-  Start-Sleep 2
+  $up = Wait-Until { try { (Invoke-WebRequest "http://127.0.0.1:$Port/" -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200 } catch { $false } } 'The PassPad server is slow to start...' @() 15 1
+  if (-not $up -or $srvProc.HasExited) { Fail 'The PassPad server did not start. The report has its log.' }
   Start-Process "http://127.0.0.1:$Port/#watch"
 
   Card 'PassPad is running' @("Friends open   http://$($ts.Ip):$Port", "This laptop    http://127.0.0.1:$Port")
   Hint 'Keep this window open while you play. Close it (or press Ctrl+C) to stop.'
   Write-Host ''
 
+  # Restart anything that stops; if it keeps crashing (5 times in 2 minutes), stop and report instead.
+  $crashes = New-Object System.Collections.Generic.List[datetime]
+  $tsWarned = $false
+  $tick = 0
   try {
     while ($true) {
       Start-Sleep 3
-      if ($mtxProc.HasExited) { Warn 'Video service stopped, restarting'; $mtxProc = Start-Supervised 'video' $mtx @("`"$(Join-Path $Root 'mediamtx\mediamtx.yml')`"") $mtxEnv 'AboveNormal' }
-      if ($srvProc.HasExited) { Warn 'Server stopped, restarting'; $srvProc = Start-Supervised 'server' $bun @('src/main.ts') $serverEnv 'AboveNormal' }
+      $died = ''
+      if ($mtxProc.HasExited) { $died = 'video service'; $mtxProc = Start-Supervised 'video' $mtx @("`"$(Join-Path $Root 'mediamtx\mediamtx.yml')`"") $mtxEnv 'AboveNormal' }
+      if ($srvProc.HasExited) { $died = 'server'; $srvProc = Start-Supervised 'server' $bun @('src/main.ts') $serverEnv 'AboveNormal' }
+      if ($died) {
+        Warn "The $died stopped; restarted it."
+        $crashes.Add((Get-Date))
+        $recent = @($crashes | Where-Object { $_ -gt (Get-Date).AddMinutes(-2) })
+        if ($recent.Count -ge 5) { Fail "The $died keeps crashing (5 times in 2 minutes)." }
+      }
+      # Tailscale switched off or signed out mid-session: friends drop off, so say so once.
+      $tick++
+      if ($tick % 5 -ne 0) { continue }
+      $state = Get-TailscaleState $ts.Exe
+      if ($state -ne 'Running' -and -not $tsWarned) {
+        Warn 'Tailscale disconnected: your friends cannot reach you. Reconnect it from the icon by the clock.'
+        $tsWarned = $true
+      } elseif ($state -eq 'Running' -and $tsWarned) {
+        Good 'Tailscale is back.'
+        $tsWarned = $false
+      }
     }
   } finally {
     foreach ($p in @($srvProc, $mtxProc)) { if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
@@ -411,18 +458,21 @@ function Run-Doctor {
   $cfg = Read-EnvFile $EnvFile
   $ts = Find-Tailscale
   if (-not $ts) { Warn 'Tailscale is not installed.' } else {
-    $ip = (& $ts ip -4 2>$null | Select-Object -First 1)
-    if ($ip) { Good "Tailscale signed in ($ip)" } else { Warn 'Tailscale is not signed in.' }
+    $state = Get-TailscaleState $ts
+    $ip = Get-TailscaleIp $ts
+    if ($state -eq 'Running') { Good "Tailscale connected ($ip)" }
+    elseif ($state -eq 'NotRunning') { Warn 'Tailscale is not running. Open it from the Start menu.' }
+    else { Warn "Tailscale is not connected ($state). Click the icon by the clock and Connect." }
     foreach ($guest in (($cfg['GUESTS'] -split ',') | Where-Object { $_ })) {
       $addr = ($guest -split '=')[-1].Trim()
-      $ping = (& $ts ping --c 3 $addr 2>&1) -join ' '
+      $ping = (Invoke-Native $ts @('ping', '--c', '3', $addr)).Out
       if ($ping -match 'via DERP') { Warn "$addr reachable but through a relay (slower). Restart Tailscale on both laptops; check the router allows UDP." }
       elseif ($ping -match 'pong') { Good "$addr reachable directly" }
       else { Warn "$addr not reachable. Is your friend's laptop on with Tailscale running?" }
     }
   }
   if ($cfg['PS5_HOST_IP']) {
-    if (Test-Connection -Quiet -Count 2 $cfg['PS5_HOST_IP']) { Good "PS5 answers at $($cfg['PS5_HOST_IP'])" }
+    if (Find-PS5 $cfg['PS5_HOST_IP']) { Good "PS5 answers at $($cfg['PS5_HOST_IP'])" }
     else {
       $found = Find-PS5
       if ($found) { Warn "The PS5 moved to $($found.Ip). Run: START-PassPad.cmd setup" } else { Warn 'PS5 not found. Is it on (or in rest mode with network enabled)?' }
@@ -444,14 +494,21 @@ function Run-Doctor {
 function Run-Update {
   Banner 'update to the newest release' $Version
   Step 'Checking for a newer PassPad'
-  $api = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest" -UseBasicParsing
+  try {
+    $api = Invoke-WithRetry { Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest" -UseBasicParsing -TimeoutSec 30 } 'Checking GitHub'
+  } catch { Fail 'Could not reach GitHub to check for updates. Check the internet connection, then try again.' }
   $current = (Get-Content (Join-Path $Root 'package.json') -Raw | ConvertFrom-Json).version
   $latest = $api.tag_name -replace '^v', ''
-  if ($latest -eq $current) { Good "You have the newest version ($current)"; Close-Window; return }
   $asset = $api.assets | Where-Object { $_.name -eq 'passpad-windows.zip' }
   $sum = $api.assets | Where-Object { $_.name -eq 'passpad-windows.zip.sha256' }
-  if (-not $asset -or -not $sum) { Fail 'The newest release has no Windows package yet.' }
-  $sha = ((Get-Text $sum.browser_download_url) -split '\s+')[0]
+  if (-not $asset -or -not $sum) { Fail 'The newest release has no Windows package yet. Try again in a few minutes.' }
+  $sha = ((Get-Text $sum.browser_download_url) -split '\s+')[0].ToLower()
+  # A release can be rebuilt under the same version: the package fingerprint tells them apart.
+  $stamp = Join-Path $Vendor 'passpad-package.sha256'
+  $installed = ''
+  if (Test-Path $stamp) { $installed = "$(Get-Content $stamp -Raw)".Trim().ToLower() }
+  if ($latest -eq $current -and $installed -eq $sha) { Good "You have the newest version ($current)"; Close-Window; return }
+
   $zip = Join-Path $env:TEMP 'passpad-update.zip'
   Get-Verified $asset.browser_download_url $zip $sha
   # A running PassPad holds its files open (chiaki-ng, MediaMTX, Bun): close it so nothing is half-replaced.
@@ -461,15 +518,18 @@ function Run-Update {
     $running | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 2
   }
+  Step 'Installing the update'
   $tmp = Join-Path $env:TEMP 'passpad-update'
   Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
   Expand-Archive $zip $tmp -Force
   # Settings, downloads and the PS5 pairing (stored by chiaki-ng in the registry) are kept.
   Get-ChildItem $tmp | Where-Object { $_.Name -notin @('config', 'vendor', 'passpad.env') } | Copy-Item -Destination $Root -Recurse -Force
   Remove-Item (Join-Path $Vendor 'chiaki') -Recurse -Force -ErrorAction SilentlyContinue  # re-downloaded to match
+  New-Item -ItemType Directory -Force $Vendor | Out-Null
+  Set-Content $stamp $sha -Encoding ASCII
   Remove-Item $zip, $tmp -Recurse -Force
-  Good "Updated $current -> $latest"
-  Say '     Start it again with START-PassPad.cmd (the new chiaki-ng downloads on first start).' DarkGray
+  if ($latest -eq $current) { Good "Updated to the newest build of $current" } else { Good "Updated $current -> $latest" }
+  Hint 'Start it again with START-PassPad.cmd (the new chiaki-ng downloads on first start).'
   Close-Window
 }
 

@@ -114,3 +114,196 @@ function Card([string]$Title, [string[]]$Lines, [string]$Color = 'Ok') {
 
 <# The red line used before a failure report. #>
 function Bad([string]$Text) { Write-Host ''; Paint "  $($script:Sym.Bad)  " Bad -NoNewline -Bold; Paint $Text Bad }
+
+# ---------------------------------------------------------------- running other programs safely
+
+<#
+  Runs a program and returns @{ Out; Code }. Windows PowerShell 5.1 turns any stderr line from a
+  program into a fatal error under $ErrorActionPreference = 'Stop' (that is what closed the window
+  when Tailscale was not running), so the preference is relaxed for the call and stderr is kept.
+#>
+function Invoke-Native([string]$Exe, [string[]]$Arguments = @()) {
+  $old = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $out = & $Exe @Arguments 2>&1 | ForEach-Object { "$_" }
+    return @{ Out = ($out -join "`n"); Code = $LASTEXITCODE }
+  } catch {
+    return @{ Out = "$($_.Exception.Message)"; Code = -1 }
+  } finally {
+    $ErrorActionPreference = $old
+  }
+}
+
+<#
+  Waits for something to be ready instead of giving up: says what is wrong and how to fix it, then
+  retries on its own. After $Tries attempts it asks whether to keep trying. $true once ready,
+  $false if the person chose to quit.
+#>
+function Wait-Until([scriptblock]$Check, [string]$Problem, [string[]]$Fix = @(), [int]$Tries = 10, [int]$Delay = 3) {
+  $told = $false
+  while ($true) {
+    for ($i = 1; $i -le $Tries; $i++) {
+      $ready = $false
+      try { $ready = [bool](& $Check) } catch { $ready = $false }
+      if ($ready) {
+        if ($told) { Write-Host '' }
+        return $true
+      }
+      if (-not $told) {
+        Warn $Problem
+        foreach ($line in $Fix) { if ($line) { Hint $line } }
+        $told = $true
+      }
+      Paint "`r         checking again in $Delay s  ($i/$Tries)   " Muted -NoNewline
+      Start-Sleep -Seconds $Delay
+    }
+    Write-Host ''
+    $answer = Ask 'Still not ready. Press Enter to keep trying, or type q to quit:'
+    if ($answer -match '^[qQ]') { return $false }
+  }
+}
+
+<# Runs a network step up to $Tries times with a growing pause, for flaky Wi-Fi or a GitHub hiccup. #>
+function Invoke-WithRetry([scriptblock]$Action, [string]$What, [int]$Tries = 4) {
+  for ($i = 1; $i -le $Tries; $i++) {
+    try { return (& $Action) } catch {
+      if ($i -eq $Tries) { throw }
+      Warn "$What did not work ($($_.Exception.Message.Trim())). Trying again ($($i + 1)/$Tries)..."
+      Start-Sleep -Seconds (3 * $i)
+    }
+  }
+}
+
+# ---------------------------------------------------------------- Tailscale
+
+function Find-Tailscale {
+  $cmd = Get-Command tailscale.exe -ErrorAction SilentlyContinue
+  if ($cmd) { return $cmd.Source }
+  $default = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+  if (Test-Path $default) { return $default }
+  return $null
+}
+
+<# Running, NeedsLogin, Stopped, Starting, NoState, NeedsMachineAuth, or NotRunning (no service). #>
+function Get-TailscaleState([string]$Ts) {
+  $r = Invoke-Native $Ts @('status', '--json')
+  $start = $r.Out.IndexOf('{')
+  if ($start -lt 0) { return 'NotRunning' }
+  try { return [string](($r.Out.Substring($start) | ConvertFrom-Json).BackendState) } catch { return 'NotRunning' }
+}
+
+function Get-TailscaleIp([string]$Ts) {
+  $r = Invoke-Native $Ts @('ip', '-4')
+  foreach ($line in ($r.Out -split "`n")) { if ($line.Trim() -match '^100\.\d+\.\d+\.\d+$') { return $line.Trim() } }
+  return ''
+}
+
+<#
+  Makes sure Tailscale is installed, running and signed in: starts it or opens its sign-in page
+  when it is not, and waits with clear instructions. Returns @{ Exe; Ip }.
+#>
+function Connect-Tailscale([string]$AccountHint = '') {
+  $ts = Find-Tailscale
+  if (-not $ts) {
+    if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+      Warn 'Tailscale is not installed. Installing it now; Windows may ask for permission: click Yes.'
+      Invoke-Native 'winget.exe' @('install', '--id', 'Tailscale.Tailscale', '-e', '--silent', '--accept-package-agreements', '--accept-source-agreements') | Out-Null
+      $ts = Find-Tailscale
+    }
+    if (-not $ts) {
+      Start-Process 'https://tailscale.com/download/windows'
+      $ok = Wait-Until { Find-Tailscale } 'Tailscale is not installed.' @('Install it from the page that just opened; this window carries on by itself.') 40 5
+      if (-not $ok) { Fail 'Tailscale is needed. Install it, then run this again.' }
+      $ts = Find-Tailscale
+    }
+  }
+
+  $state = Get-TailscaleState $ts
+  if ($state -eq 'NotRunning') {
+    $app = Join-Path (Split-Path $ts) 'tailscale-ipn.exe'
+    if (Test-Path $app) { Start-Process $app }
+    $ok = Wait-Until { (Get-TailscaleState $ts) -ne 'NotRunning' } 'Tailscale is not running.' @(
+      'Starting it for you. If nothing happens, open Tailscale from the Start menu.',
+      'Still stuck? Restart the laptop: Tailscale starts with Windows.'
+    ) 20 3
+    if (-not $ok) { Fail 'Tailscale is not running. Open it from the Start menu, then run this again.' }
+    $state = Get-TailscaleState $ts
+  }
+
+  if ($state -ne 'Running') {
+    # "tailscale up" reconnects, or opens the sign-in page in the browser when signed out.
+    Start-Process $ts -ArgumentList 'up' -WindowStyle Hidden
+    $why = 'Tailscale is switched off (not connected).'
+    if ($state -match 'NeedsLogin|NeedsMachineAuth') { $why = 'Tailscale is not signed in.' }
+    $ok = Wait-Until { (Get-TailscaleState $ts) -eq 'Running' } $why @(
+      'Sign in on the page that opens, or click the Tailscale icon by the clock and choose Connect.',
+      $AccountHint
+    ) 40 3
+    if (-not $ok) { Fail 'Tailscale is not connected. Connect it from the icon by the clock, then run this again.' }
+  }
+
+  $script:TsIp = ''
+  [void](Wait-Until { $script:TsIp = Get-TailscaleIp $ts; [bool]$script:TsIp } 'Waiting for a Tailscale address...' @() 10 2)
+  if (-not $script:TsIp) { Fail 'Tailscale is connected but has no address yet. Restart Tailscale, then run this again.' }
+  Good "Tailscale connected ($($script:TsIp))"
+  return @{ Exe = $ts; Ip = $script:TsIp }
+}
+
+# ---------------------------------------------------------------- problem reports
+
+<# The report relay's address lives in the repo, so it can be switched on or moved without a release. #>
+$script:ReportRelayList = 'https://raw.githubusercontent.com/ianmadez/passpad/main/report-relay.txt'
+$script:IssuesUrl = 'https://github.com/ianmadez/passpad/issues/new'
+
+<# Reports end up public on GitHub: strip passwords, login URLs and the Windows user and PC names. #>
+function Protect-Report([string]$Text) {
+  $t = $Text -replace '([a-z]+://)[^@\s/]+@', '$1***@'
+  $t = $t -replace '(PASS[A-Z_]*\s*[=:]\s*)\S+', '$1***'
+  $t = $t -replace '(?i)(\\Users\\)[^\\\s]+', '$1***'
+  if ($env:USERNAME) { $t = $t -replace [regex]::Escape($env:USERNAME), '***' }
+  if ($env:COMPUTERNAME) { $t = $t -replace [regex]::Escape($env:COMPUTERNAME), '***' }
+  return $t
+}
+
+function Get-WebText([string]$Url) {
+  # GitHub release assets come back as octet-stream; PS 5.1 then gives .Content as byte[].
+  $c = (Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 30).Content
+  if ($c -is [byte[]]) { return [Text.Encoding]::UTF8.GetString($c) }
+  return [string]$c
+}
+
+<#
+  Something failed: build a report from the log, copy it, and (unless they say no) send it straight
+  to the PassPad issue tracker through the relay. If the relay is not set up or is down, the
+  pre-filled GitHub issue page opens instead (that one needs a GitHub account).
+#>
+function Send-ProblemReport([string]$Problem, [string]$LogFile, [string]$Source) {
+  $log = ''
+  if ($LogFile -and (Test-Path $LogFile)) { $log = (Get-Content $LogFile -Tail 80) -join "`n" }
+  $ver = "$Version"
+  $report = Protect-Report "PassPad $Source problem: $Problem`nPassPad: $ver`nWindows: $([Environment]::OSVersion.VersionString)`nPowerShell: $($PSVersionTable.PSVersion)`n`n$log"
+  try { Set-Clipboard -Value $report; Hint 'The details are copied, in case someone asks for them.' } catch { }
+  $answer = Ask 'Send a problem report to the PassPad developer? (Y/n)'
+  if ($answer -match '^[nN]') { return }
+  $title = "[$Source] $Problem"
+  if ($title.Length -gt 110) { $title = $title.Substring(0, 110) }
+
+  $relay = ''
+  try { $relay = (Get-WebText $script:ReportRelayList).Trim() } catch { }
+  if ($relay -match '^https://\S+$') {
+    try {
+      $json = @{ title = $title; body = $report; source = $Source; version = $ver } | ConvertTo-Json -Compress
+      $res = Invoke-RestMethod -Uri $relay -Method Post -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 20
+      if ($res.url) {
+        Good "Report sent, thank you. It is here: $($res.url)"
+        return
+      }
+    } catch { }
+  }
+  Warn 'Could not send it automatically. Opening a pre-filled report on GitHub instead (needs a GitHub account).'
+  Add-Type -AssemblyName System.Web
+  $fence = '```'
+  $body = "**What happened?**`n`n`n**Details**`n$fence`n$($report.Substring(0, [Math]::Min(5000, $report.Length)))`n$fence"
+  Start-Process "$($script:IssuesUrl)?title=$([Web.HttpUtility]::UrlEncode($title))&labels=bug&body=$([Web.HttpUtility]::UrlEncode($body))"
+}
