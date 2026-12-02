@@ -317,13 +317,22 @@ function Ensure-Firewall([string]$BunExe, [string]$MediamtxExe) {
   Say '     Windows will ask for permission once: click Yes.' Yellow
   # Allow the two ports from the tailnet only, and block both programs from everything else
   # (a block rule wins over any "allow" someone clicks in a Windows prompt later).
+  # The elevated window is hidden, so its errors go to a file and are shown here. Paths are quoted
+  # with '' doubling: a ' in the Windows user name used to break the whole script silently.
+  $errFile = Join-Path $env:TEMP 'passpad-firewall-error.txt'
+  Remove-Item $errFile -Force -ErrorAction SilentlyContinue
+  $BunExe = $BunExe -replace "'", "''"
+  $MediamtxExe = $MediamtxExe -replace "'", "''"
   $script = @"
+`$ErrorActionPreference = 'Stop'
+try {
 `$g = '$RuleGroup'
 New-NetFirewallRule -Group `$g -DisplayName 'PassPad page (Tailscale only)' -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $TailnetRange -Action Allow | Out-Null
 New-NetFirewallRule -Group `$g -DisplayName 'PassPad video (Tailscale only)' -Direction Inbound -Protocol UDP -LocalPort 8189 -RemoteAddress $TailnetRange -Action Allow | Out-Null
 foreach (`$p in @('$BunExe', '$MediamtxExe')) {
   New-NetFirewallRule -Group `$g -DisplayName "PassPad block non-Tailscale (`$([IO.Path]::GetFileName(`$p)))" -Direction Inbound -Program `$p -RemoteAddress @('0.0.0.0-100.63.255.255', '100.128.0.0-255.255.255.255') -Action Block | Out-Null
 }
+} catch { Set-Content -Path '$($errFile -replace "'", "''")' -Value "`$(`$_.Exception.Message)" -Encoding UTF8 }
 "@
   $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
   try {
@@ -331,7 +340,10 @@ foreach (`$p in @('$BunExe', '$MediamtxExe')) {
   } catch {
     Fail 'The firewall step needs permission. Run START-PassPad.cmd again and click Yes.'
   }
-  if (Test-Firewall) { Good 'Firewall rules added' } else { Fail 'Could not add the firewall rules.' }
+  if (Test-Firewall) { Good 'Firewall rules added'; return }
+  $why = 'no error was reported'
+  if (Test-Path $errFile) { $why = (Get-Content $errFile -Raw).Trim() }
+  Fail "Could not add the firewall rules. Windows said: $why"
 }
 
 # ---------------------------------------------------------------- chiaki-ng pairing
