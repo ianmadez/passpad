@@ -308,7 +308,13 @@ function New-Shortcut([string]$Folder) {
 $RuleGroup = 'PassPad'
 
 function Test-Firewall {
-  return [bool](Get-NetFirewallRule -Group $RuleGroup -ErrorAction SilentlyContinue)
+  $found = $false
+  try { $found = [bool](Get-NetFirewallRule -Group $RuleGroup -ErrorAction SilentlyContinue) } catch { }
+  if ($found) { return $true }
+  # Fallback: the NetSecurity cmdlets fail on some PCs (broken WMI, antivirus-managed firewall)
+  # even when the rules exist, which made the starter stop with rules already in place.
+  $r = Invoke-Native 'netsh.exe' @('advfirewall', 'firewall', 'show', 'rule', 'name=PassPad page (Tailscale only)')
+  return ($r.Code -eq 0 -and $r.Out -match 'PassPad page')
 }
 
 function Ensure-Firewall([string]$BunExe, [string]$MediamtxExe) {
@@ -343,7 +349,11 @@ foreach (`$p in @('$BunExe', '$MediamtxExe')) {
   if (Test-Firewall) { Good 'Firewall rules added'; return }
   $why = 'no error was reported'
   if (Test-Path $errFile) { $why = (Get-Content $errFile -Raw).Trim() }
-  Fail "Could not add the firewall rules. Windows said: $why"
+  Warn "Could not add the firewall rules. Windows said: $why"
+  Hint 'Friends may not reach you until these exist. Fix: open PowerShell as administrator and run'
+  Hint "New-NetFirewallRule -Group PassPad -DisplayName 'PassPad page (Tailscale only)' -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress $TailnetRange -Action Allow"
+  Hint "New-NetFirewallRule -Group PassPad -DisplayName 'PassPad video (Tailscale only)' -Direction Inbound -Protocol UDP -LocalPort 8189 -RemoteAddress $TailnetRange -Action Allow"
+  Hint 'PassPad carries on now.'
 }
 
 # ---------------------------------------------------------------- chiaki-ng pairing
