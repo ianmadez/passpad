@@ -1,5 +1,12 @@
 # Patch notes
 
+## v0.3.1 — smoother first-time setup
+
+- **Tailscale install is visible:** the starter opens the official installer (signature checked)
+  instead of a silent install that showed nothing.
+- **Tailscale sign-in link** opens in the browser and is shown in the window.
+- **Firewall step** shows the real Windows error, and works with an apostrophe in the user name.
+
 ## v0.3.0 — rumble, countdown and sound controls
 
 - **Feel the game:** the PS5's vibration now reaches the controller of whoever has the pad (needs
