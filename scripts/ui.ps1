@@ -200,17 +200,71 @@ function Get-TailscaleIp([string]$Ts) {
 }
 
 <#
+  Downloads the official Tailscale installer and runs it with its own window, so the person sees
+  the installer and the Windows "Yes" prompt. (The old silent winget install showed nothing and
+  could sit waiting behind the console.) The file must carry a valid Tailscale signature.
+#>
+function Install-Tailscale {
+  Warn 'Tailscale is not installed. Downloading the installer...'
+  $exe = Join-Path $env:TEMP 'tailscale-setup-latest.exe'
+  try {
+    Invoke-WithRetry { Invoke-WebRequest -Uri 'https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe' -OutFile $exe -UseBasicParsing -TimeoutSec 300 } 'Downloading Tailscale' | Out-Null
+    $sig = Get-AuthenticodeSignature $exe
+    if ($sig.Status -ne 'Valid' -or "$($sig.SignerCertificate.Subject)" -notmatch 'Tailscale') {
+      Warn 'The Tailscale download is not signed by Tailscale, so it was not run.'
+      Remove-Item $exe -Force -ErrorAction SilentlyContinue
+      return
+    }
+    Good 'Downloaded.'
+    Paint '      >> ' Accent -NoNewline
+    Paint 'The Tailscale installer is opening. Click Yes on the Windows prompt, then Install.' Fg -Bold
+    Hint 'If you do not see it, look for a shield or Tailscale icon on the taskbar.'
+    $p = Start-Process $exe -PassThru
+    $p.WaitForExit()
+    Start-Sleep -Seconds 2
+  } catch {
+    Warn "Automatic install did not work ($($_.Exception.Message.Trim()))."
+  }
+}
+
+<#
+  Signs in or reconnects. "tailscale up" prints the sign-in link instead of reliably opening it,
+  and a hidden window swallowed that link, so it is read from the output, opened and shown here.
+#>
+function Start-TailscaleLogin([string]$Ts) {
+  $app = Join-Path (Split-Path $Ts) 'tailscale-ipn.exe'
+  if ((Test-Path $app) -and -not (Get-Process tailscale-ipn -ErrorAction SilentlyContinue)) { Start-Process $app }
+  $out = Join-Path $env:TEMP 'passpad-ts-up.out'
+  $err = Join-Path $env:TEMP 'passpad-ts-up.err'
+  Remove-Item $out, $err -Force -ErrorAction SilentlyContinue
+  try {
+    Start-Process $Ts -ArgumentList 'up' -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError $err | Out-Null
+  } catch { return }
+  for ($i = 0; $i -lt 15; $i++) {
+    Start-Sleep -Seconds 1
+    $text = ''
+    foreach ($f in @($out, $err)) { if (Test-Path $f) { $text += (Get-Content $f -Raw -ErrorAction SilentlyContinue) } }
+    if ($text -match '(https://login\.tailscale\.com/\S+)') {
+      $url = $Matches[1]
+      Start-Process $url
+      Paint '      >> ' Accent -NoNewline
+      Paint 'Sign in to Tailscale on the page that just opened in your browser.' Fg -Bold
+      Hint "No page? Open this link yourself: $url"
+      return
+    }
+    if ((Get-TailscaleState $Ts) -eq 'Running') { return }
+  }
+}
+
+<#
   Makes sure Tailscale is installed, running and signed in: starts it or opens its sign-in page
   when it is not, and waits with clear instructions. Returns @{ Exe; Ip }.
 #>
 function Connect-Tailscale([string]$AccountHint = '') {
   $ts = Find-Tailscale
   if (-not $ts) {
-    if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
-      Warn 'Tailscale is not installed. Installing it now; Windows may ask for permission: click Yes.'
-      Invoke-Native 'winget.exe' @('install', '--id', 'Tailscale.Tailscale', '-e', '--silent', '--accept-package-agreements', '--accept-source-agreements') | Out-Null
-      $ts = Find-Tailscale
-    }
+    Install-Tailscale
+    $ts = Find-Tailscale
     if (-not $ts) {
       Start-Process 'https://tailscale.com/download/windows'
       $ok = Wait-Until { Find-Tailscale } 'Tailscale is not installed.' @('Install it from the page that just opened; this window carries on by itself.') 40 5
@@ -232,8 +286,7 @@ function Connect-Tailscale([string]$AccountHint = '') {
   }
 
   if ($state -ne 'Running') {
-    # "tailscale up" reconnects, or opens the sign-in page in the browser when signed out.
-    Start-Process $ts -ArgumentList 'up' -WindowStyle Hidden
+    Start-TailscaleLogin $ts
     $why = 'Tailscale is switched off (not connected).'
     if ($state -match 'NeedsLogin|NeedsMachineAuth') { $why = 'Tailscale is not signed in.' }
     $ok = Wait-Until { (Get-TailscaleState $ts) -eq 'Running' } $why @(
