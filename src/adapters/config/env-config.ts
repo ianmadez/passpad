@@ -121,7 +121,7 @@ export function loadConfig(env: Env): Config {
             inputPort: int(env, 'CHIAKI_INPUT_PORT', 9370, 1024, 65_535),
             quality,
             bitrate: {
-              '1080p': int(env, 'STREAM_BITRATE_1080P', 15_000, 0, 50_000),
+              '1080p': int(env, 'STREAM_BITRATE_1080P', 10_000, 0, 50_000),
               '720p': int(env, 'STREAM_BITRATE', 7000, 0, 50_000),
             },
           },

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { loadConfig } from '../src/adapters/config/env-config.ts';
 import { chiakiSettings, parseHostList } from '../src/adapters/console/chiaki-process.ts';
+import { parseDiscoveryReply } from '../src/adapters/console/ps5-discovery.ts';
 import { peerOf, sameOrigin } from '../src/adapters/http/roles.ts';
 import { redact } from '../src/adapters/logging/log-book.ts';
 import { ControlArbiter } from '../src/application/control-arbiter.ts';
@@ -192,6 +193,26 @@ describe('chiaki-ng helpers', () => {
       codec_local_ps5: 'h264',
       bitrate_local_ps5: '7000',
     });
+  });
+
+  it('reads PS5 discovery replies, awake or in rest mode', () => {
+    const lines = (...parts: string[]) => parts.join('\n');
+    expect(parseDiscoveryReply(lines('HTTP/1.1 200 Ok', 'host-name:PS5-123', 'host-type:PS5'))).toStrictEqual({
+      name: 'PS5-123',
+    });
+    expect(parseDiscoveryReply(lines('HTTP/1.1 620 Server Standby', 'host-name:Den'))).toStrictEqual({ name: 'Den' });
+    expect(parseDiscoveryReply(lines('SRCH * HTTP/1.1', ''))).toBeNull();
+  });
+
+  it('streams 1080p at 10 Mbit/s by default, within a home upload', () => {
+    const config = loadConfig({
+      CONSOLE: 'chiaki',
+      PS5_HOST_IP: '192.168.1.5',
+      GUESTS: '100.64.0.2',
+      MEDIAMTX_API_USER: 'u',
+      MEDIAMTX_API_PASS: 'p',
+    });
+    expect(config.console.kind === 'chiaki' && config.console.bitrate['1080p']).toBe(10_000);
   });
 });
 

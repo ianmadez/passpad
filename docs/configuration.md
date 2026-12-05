@@ -14,7 +14,7 @@ A `passpad.env` file next to the starter pre-fills the setup questions (for exam
 | `CONSOLE`                                | `simulated`                      | `chiaki` for a real PS5                                           |
 | `PS5_HOST_IP`                            | required with chiaki             | The PS5's LAN address (the starter finds it automatically)        |
 | `STREAM_RESOLUTION`                      | `1080p`                          | `1080p` or `720p`. 1080p drops to 720p if no picture within ~25 s |
-| `STREAM_BITRATE_1080P`, `STREAM_BITRATE` | `15000`, `7000`                  | kbit/s at 1080p and at 720p (0 = chiaki-ng chooses)               |
+| `STREAM_BITRATE_1080P`, `STREAM_BITRATE` | `10000`, `7000`                  | kbit/s at 1080p and at 720p (0 = chiaki-ng chooses)               |
 | `CHIAKI_EXE`                             | `vendor/chiaki/chiaki.exe`       | Patched chiaki-ng                                                 |
 | `CHIAKI_INPUT_PORT`                      | `9370`                           | Loopback UDP port for controller input                            |
 | `VIDEO`                                  | `webrtc` with chiaki, else `off` | Video on or off                                                   |

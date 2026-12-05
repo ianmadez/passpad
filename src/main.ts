@@ -78,6 +78,8 @@ function main(): void {
   // ---------- chiaki-ng ----------
   let chiaki: ChiakiProcess | null = null;
   let chiakiState: { status: ChiakiStatus; quality: Quality } = { status: 'idle', quality: '1080p' };
+  // Never offered to browsers as ICE candidates; grows if the PS5 gets a new address mid-session.
+  const ps5Addresses = config.console.kind === 'chiaki' ? [config.console.ps5Ip] : [];
   if (config.console.kind === 'chiaki' && config.video) {
     const { console: c, video } = config;
     chiaki = new ChiakiProcess({
@@ -88,6 +90,7 @@ function main(): void {
       quality: c.quality,
       bitrate: c.bitrate,
       isVideoUp: () => videoUp,
+      onPs5Moved: (ip) => ps5Addresses.push(ip),
       onLog: (() => {
         // chiaki-ng can be chatty when the network hiccups: keep at most 30 lines a second.
         let windowStart = 0;
@@ -114,7 +117,7 @@ function main(): void {
     ? new WhepProxy({
         upstream: config.video.mediamtxUrl,
         path: VIDEO_PATH,
-        blockedCandidateAddresses: config.console.kind === 'chiaki' ? [config.console.ps5Ip] : [],
+        blockedCandidateAddresses: ps5Addresses,
         onSession: () => keyframes.request(),
       })
     : null;

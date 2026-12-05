@@ -1,6 +1,7 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import type { Quality } from '../config/env-config.ts';
+import { discoverPs5, type Ps5Answer } from './ps5-discovery.ts';
 
 export type ChiakiStatus = 'missing' | 'unpaired' | 'idle' | 'connecting' | 'streaming';
 
@@ -17,8 +18,12 @@ type ChiakiProcessOptions = {
   onLog?: (line: string) => void;
   /** True once MediaMTX sees the console video. */
   isVideoUp: () => boolean;
-  /** 1080p that shows no picture by then drops to 720p once. */
+  /** 1080p that shows no picture by then (or loses it for that long) drops to 720p once. */
   fallbackAfterMs?: number;
+  /** Finds the PS5 on the home network (replaceable in tests). */
+  discover?: (target?: string) => Promise<Ps5Answer | null>;
+  /** The router gave the PS5 a new address and it was found there. */
+  onPs5Moved?: (ip: string) => void;
 };
 
 const SETTINGS_KEY = String.raw`HKCU\Software\Chiaki\Chiaki\settings`;
@@ -63,10 +68,12 @@ export class ChiakiProcess {
   #quality: Quality;
   #status: ChiakiStatus = 'idle';
   #watch: ReturnType<typeof setInterval> | null = null;
+  #ps5Ip: string;
 
   constructor(options: ChiakiProcessOptions) {
-    this.#o = { fallbackAfterMs: 25_000, onLog: () => {}, ...options };
+    this.#o = { fallbackAfterMs: 25_000, onLog: () => {}, discover: discoverPs5, onPs5Moved: () => {}, ...options };
     this.#quality = options.quality;
+    this.#ps5Ip = options.ps5Ip;
     if (!existsSync(options.exe)) this.#status = 'missing';
   }
 
@@ -112,14 +119,19 @@ export class ChiakiProcess {
     } catch {
       hosts = [];
     }
-    const nickname = hosts[0];
-    if (!nickname) {
+    if (!this.#wanted) return;
+    if (hosts.length === 0) {
       this.#wanted = false;
       return this.#set('unpaired');
     }
-    await this.#writeSettings();
     this.#set('connecting');
-    const child = spawn(this.#o.exe, ['--exit-app-on-stream-exit', 'stream', nickname, this.#o.ps5Ip], {
+    const ps5 = await this.#findPs5();
+    if (!this.#wanted) return;
+    // With several paired consoles, use the one that answered; chiaki-ng names hosts by host-name.
+    const nickname = (ps5 && hosts.find((h) => h === ps5.name)) ?? hosts[0] ?? '';
+    await this.#writeSettings();
+    if (!this.#wanted || this.#child) return;
+    const child = spawn(this.#o.exe, ['--exit-app-on-stream-exit', 'stream', nickname, this.#ps5Ip], {
       env: {
         ...process.env,
         CHIAKI_NET_INPUT_PORT: String(this.#o.inputPort),
@@ -151,13 +163,30 @@ export class ChiakiProcess {
     this.#watchVideo();
   }
 
+  /** Asks the saved address first; if nothing answers, searches the network in case the PS5 moved. */
+  async #findPs5(): Promise<Ps5Answer | null> {
+    const here = await this.#o.discover(this.#ps5Ip).catch(() => null);
+    if (here) return here;
+    const anywhere = await this.#o.discover().catch(() => null);
+    if (anywhere && anywhere.ip !== this.#ps5Ip) {
+      this.#o.onLog(`PS5 moved from ${this.#ps5Ip} to ${anywhere.ip}`);
+      this.#ps5Ip = anywhere.ip;
+      this.#o.onPs5Moved(anywhere.ip);
+    }
+    return anywhere;
+  }
+
   #watchVideo(): void {
     this.#stopWatch();
-    const startedAt = Date.now();
+    // Counts from the start, and again from the last moment a picture was seen.
+    let lastGoodAt = Date.now();
     this.#watch = setInterval(() => {
-      if (this.#o.isVideoUp()) return this.#set('streaming');
+      if (this.#o.isVideoUp()) {
+        lastGoodAt = Date.now();
+        return this.#set('streaming');
+      }
       if (this.#status === 'streaming') this.#set('connecting');
-      if (this.#quality === '1080p' && Date.now() - startedAt > this.#o.fallbackAfterMs) {
+      if (this.#quality === '1080p' && Date.now() - lastGoodAt > this.#o.fallbackAfterMs) {
         console.warn('No picture at 1080p: falling back to 720p.');
         void this.setQuality('720p');
       }
